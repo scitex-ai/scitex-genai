@@ -352,7 +352,9 @@ def _persist_key(*, replacing_a_unit: bool) -> None:
     # scitex-compute-04 2026-09-07: install-unit printed "key environment
     # (kept; nothing written)" and wrote the shell-free unit anyway, leaving
     # exactly that gap open until the key was written by hand.
-    stored = key.path if key.origin != "environment" else write_key(key.value)
+    # The same holds for a key read from $HOME/.env: persist it in the file the
+    # shell-free unit reads, so the secrets file stays the gateway's own home.
+    stored = key.path if key.origin in ("file", "created") else write_key(key.value)
     log.info(f"scitex-genai-gateway: key {key.origin} -> {stored}")
 
 

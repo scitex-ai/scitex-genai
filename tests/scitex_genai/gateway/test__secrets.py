@@ -13,6 +13,7 @@ patching fixture, because the production code reads the real one.
 from __future__ import annotations
 
 import contextlib
+import os
 import stat
 
 import pytest
@@ -443,3 +444,78 @@ def test_the_default_path_is_absolute():
     path = default_secrets_path()
     # Assert
     assert path.is_absolute()
+
+
+# --- $HOME/.env layer (scitex-config#47) ------------------------------------
+
+
+@pytest.fixture
+def home_dotenv(tmp_path):
+    """A real temporary HOME whose ``.env`` holds the key; the name is ABSENT.
+
+    The autouse store fixture sets the name to a blank value and restores it;
+    this fixture removes it so the dotenv layer applies, and restores HOME.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".env").write_text(
+        f"OTHER_SERVICE_TOKEN=unrelated\nexport {GATEWAY_KEY_ENV}=from-dotenv\n"
+    )
+    previous_home = os.environ.get("HOME")
+    os.environ["HOME"] = str(home)
+    os.environ.pop(GATEWAY_KEY_ENV, None)
+    yield home
+    if previous_home is None:
+        os.environ.pop("HOME", None)
+    else:
+        os.environ["HOME"] = previous_home
+
+
+def test_home_dotenv_supplies_the_key_when_the_name_is_absent(
+    home_dotenv, secrets_path
+):
+    # Arrange
+    write_key("from-file", secrets_path)
+    # Act
+    key = resolve_gateway_key(secrets_path)
+    # Assert
+    assert key.value == "from-dotenv"
+
+
+def test_home_dotenv_origin_is_reported(home_dotenv, secrets_path):
+    # Arrange
+    path = secrets_path
+    # Act
+    key = resolve_gateway_key(path)
+    # Assert
+    assert key.origin == "dotenv"
+
+
+def test_environment_wins_over_home_dotenv(home_dotenv, gateway_key_env, secrets_path):
+    # Arrange
+    gateway_key_env("from-env")
+    # Act
+    key = resolve_gateway_key(secrets_path)
+    # Assert
+    assert key.value == "from-env"
+
+
+def test_a_blank_environment_value_blocks_home_dotenv(
+    home_dotenv, gateway_key_env, secrets_path
+):
+    # Arrange: the pre-0.4.0 precedence, a set-but-blank name was never overridden
+    write_key("from-file", secrets_path)
+    gateway_key_env(" ")
+    # Act
+    key = resolve_gateway_key(secrets_path)
+    # Assert
+    assert key.origin == "file"
+
+
+def test_resolving_from_home_dotenv_exports_nothing(home_dotenv, secrets_path):
+    # Arrange
+    before = dict(os.environ)
+    # Act
+    resolve_gateway_key(secrets_path)
+    # Assert
+    assert dict(os.environ) == before
