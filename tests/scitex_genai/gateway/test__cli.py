@@ -286,7 +286,7 @@ def test_install_unit_takes_no_enable():
 
 def test_main_install_unit_writes_the_unit_without_starting_a_server(tmp_path: Path):
     # Arrange
-    argv = [*INSTALL_ARGS, "--unit-dir", str(tmp_path), "--no-enable"]
+    argv = [*INSTALL_ARGS, "--unit-dir", str(tmp_path), "--no-enable", "--create-key"]
 
     # Act
     main(argv)
@@ -299,7 +299,7 @@ def test_main_install_unit_reports_the_path_and_the_state(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
     # Arrange
-    argv = [INSTALL_UNIT, "--unit-dir", str(tmp_path), "--no-enable"]
+    argv = [INSTALL_UNIT, "--unit-dir", str(tmp_path), "--no-enable", "--create-key"]
 
     # Act
     main(argv)
@@ -486,17 +486,50 @@ def test_main_forwards_subcommand_form_timeout_to_generated_unit(
     assert (tmp_path / UNIT_NAME).read_text() == render_unit(inference_timeout_s=321)
 
 
-def test_a_first_install_mints_a_key_so_a_new_host_needs_no_manual_step(
+def test_a_first_install_with_create_key_mints_a_key(
     tmp_path: Path,
 ):
     # Arrange
-    argv = [INSTALL_UNIT, "--unit-dir", str(tmp_path), "--no-enable"]
+    argv = [INSTALL_UNIT, "--unit-dir", str(tmp_path), "--no-enable", "--create-key"]
 
     # Act
     main(argv)
 
     # Assert
     assert len(read_secrets(default_secrets_path())[GATEWAY_KEY_ENV]) == 64
+
+
+def test_a_first_install_without_create_key_refuses_to_mint(tmp_path: Path):
+    # Arrange: no key anywhere; minting must be an explicit decision
+    argv = [INSTALL_UNIT, "--unit-dir", str(tmp_path), "--no-enable"]
+
+    # Act
+    # Assert
+    with pytest.raises(SystemExit, match="--create-key"):
+        main(argv)
+
+
+def test_a_refused_first_install_writes_no_secrets_file(tmp_path: Path):
+    # Arrange
+    argv = [INSTALL_UNIT, "--unit-dir", str(tmp_path), "--no-enable"]
+
+    # Act
+    with contextlib.suppress(SystemExit):
+        main(argv)
+
+    # Assert
+    assert default_secrets_path().exists() is False
+
+
+def test_serve_create_key_defaults_to_off():
+    # Arrange
+    parser = build_parser()
+
+    # Act
+    args = parser.parse_args([])
+
+    # Assert
+    assert args.create_key is False
 
 
 def test_installing_over_an_existing_gateway_refuses_to_mint_a_new_key(

@@ -27,7 +27,9 @@ The ``$HOME/.env`` layer is explicit since scitex-config 0.4.0
 this key in ``~/.env``, so the "environment" layer was silently fed from that
 file. 0.4.0 removed the side effect. Without this layer a client would find no
 key, and a server would mint a replacement and rotate the key every client
-holds. Only this one name is read and nothing is exported. The layer applies
+holds. Only this one name is read and nothing is exported. MINTING now needs an
+explicit ``--create-key``: a host that lost track of its key must fail loud,
+not silently rotate the key every client holds. The layer applies
 only when the variable is ABSENT from the process environment, which is the
 old precedence: a set-but-blank value blocked the file then too.
 
@@ -186,17 +188,18 @@ def home_dotenv_path() -> Path:
 def read_home_dotenv_key() -> str:
     """The key from ``$HOME/.env`` when the process env lacks the name, else ``""``.
 
-    Reads only :data:`GATEWAY_KEY_ENV` (``scitex_config.read_dotenv``) and never
-    writes ``os.environ``.
+    Reads only :data:`GATEWAY_KEY_ENV` and never writes ``os.environ``. The
+    file is parsed with ``scitex_config.parse_src_file`` (a pure parser present
+    in every supported scitex-config), so this works before and after 0.4.0.
     """
     if GATEWAY_KEY_ENV in os.environ:
         return ""
     path = home_dotenv_path()
     if not path.is_file():
         return ""
-    from scitex_config import read_dotenv
+    from scitex_config import parse_src_file
 
-    return read_dotenv(path).get(GATEWAY_KEY_ENV, "").strip()
+    return parse_src_file(path).get(GATEWAY_KEY_ENV, "").strip()
 
 
 def resolve_gateway_key(
