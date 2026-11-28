@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The gateway key now resolves from the environment, then `$HOME/.env`,
+  then `$SCITEX_DIR/genai/secrets`. Before scitex-config 0.4.0, every
+  `get_scitex_dir()` call copied `~/.env` into `os.environ`, so the
+  "environment" layer silently carried the key that fleet hosts keep in
+  `~/.env`. scitex-config 0.4.0 removed that side effect (scitex-config#47).
+  Without an explicit layer, clients would have found no key, and
+  `serve`/`install-unit` would have minted a replacement and rotated the key
+  every client holds. Only `SCITEX_GENAI_GATEWAY_API_KEY` is read, nothing is
+  exported, and a set-but-blank variable still blocks the file, as before.
+  `install-unit` persists a `.env`-sourced key into the secrets file. Works
+  with scitex-config 0.3.x and 0.4.x.
+
+### Changed
+
+- `serve` and `install-unit` no longer mint a gateway key on their own when
+  none resolves. They exit with an error naming the places they looked.
+  Minting now needs an explicit `--create-key` (on `install-unit`, only for a
+  first install). A host that lost track of its key should fail loudly, not
+  rotate the key every client holds.
+
 ### Added
 
 - Gateway generations can now roll behind a stable systemd socket proxy: a

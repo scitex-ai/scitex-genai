@@ -17,9 +17,21 @@ So the key gets a home next to the settings it belongs with::
 
 Both under ``$SCITEX_DIR``, both outside git, neither needing a shell.
 
-RESOLUTION ORDER is environment, then file. The environment wins so that a host
-still exporting the key keeps working unchanged -- this adds a home, it does not
-move one out from under anybody.
+RESOLUTION ORDER is environment, then ``$HOME/.env``, then file. The
+environment wins so that a host still exporting the key keeps working unchanged
+-- this adds a home, it does not move one out from under anybody.
+
+The ``$HOME/.env`` layer is explicit since scitex-config 0.4.0
+(scitex-config#47). Older scitex-config copied the whole ``.env`` into
+``os.environ`` as a side effect of ``get_scitex_dir()``, and fleet hosts keep
+this key in ``~/.env``, so the "environment" layer was silently fed from that
+file. 0.4.0 removed the side effect. Without this layer a client would find no
+key, and a server would mint a replacement and rotate the key every client
+holds. Only this one name is read and nothing is exported. MINTING now needs an
+explicit ``--create-key``: a host that lost track of its key must fail loud,
+not silently rotate the key every client holds. The layer applies
+only when the variable is ABSENT from the process environment, which is the
+old precedence: a set-but-blank value blocked the file then too.
 
 WHO MAY CREATE A KEY. Only the process that VALIDATES it: the server, and
 ``install-unit`` acting on the server's behalf. A client never creates. That
@@ -71,7 +83,7 @@ class GatewayKey:
 
     #: Every value ``origin`` may take. A caller branching on it gets a closed
     #: set, not a string to guess at.
-    ORIGINS = ("environment", "file", "created")
+    ORIGINS = ("environment", "dotenv", "file", "created")
 
     def __post_init__(self) -> None:
         if not self.value:
@@ -168,10 +180,32 @@ def new_key() -> str:
     return secrets.token_hex(KEY_BYTES)
 
 
+def home_dotenv_path() -> Path:
+    """``$HOME/.env`` -- the operator dotenv this key has historically lived in."""
+    return Path.home() / ".env"
+
+
+def read_home_dotenv_key() -> str:
+    """The key from ``$HOME/.env`` when the process env lacks the name, else ``""``.
+
+    Reads only :data:`GATEWAY_KEY_ENV` and never writes ``os.environ``. The
+    file is parsed with ``scitex_config.parse_src_file`` (a pure parser present
+    in every supported scitex-config), so this works before and after 0.4.0.
+    """
+    if GATEWAY_KEY_ENV in os.environ:
+        return ""
+    path = home_dotenv_path()
+    if not path.is_file():
+        return ""
+    from scitex_config import parse_src_file
+
+    return parse_src_file(path).get(GATEWAY_KEY_ENV, "").strip()
+
+
 def resolve_gateway_key(
     path: Path | str | None = None, *, create: bool = False
 ) -> GatewayKey:
-    """Resolve the gateway key: environment, then file, then optionally mint one.
+    """Resolve the gateway key: environment, ``$HOME/.env``, file, then optionally mint.
 
     ``create`` is for the gateway and for ``install-unit`` only -- see this
     module's docstring on why a client must never mint. When nothing resolves
@@ -184,13 +218,18 @@ def resolve_gateway_key(
     if from_environment:
         return GatewayKey(value=from_environment, origin="environment", path=None)
 
+    from_dotenv = read_home_dotenv_key()
+    if from_dotenv:
+        return GatewayKey(value=from_dotenv, origin="dotenv", path=home_dotenv_path())
+
     from_file = read_secrets(target).get(GATEWAY_KEY_ENV, "").strip()
     if from_file:
         return GatewayKey(value=from_file, origin="file", path=target)
 
     if not create:
         raise CredentialError(
-            f"no gateway key: {GATEWAY_KEY_ENV} is unset and {target} does not "
+            f"no gateway key: {GATEWAY_KEY_ENV} is unset, {home_dotenv_path()} and "
+            f"{target} do not "
             f"supply it. This host is a CLIENT, so it must be given the key the "
             f"gateway already validates -- generating one here would open "
             f"nothing. Run `scitex-genai-gateway install-unit` on the gateway's "

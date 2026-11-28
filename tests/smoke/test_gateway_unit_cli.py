@@ -35,6 +35,7 @@ def installed_unit(tmp_path: Path) -> tuple[subprocess.CompletedProcess, Path]:
         "--unit-dir",
         str(unit_dir),
         "--no-enable",
+        "--create-key",
     ]
     completed = subprocess.run(
         argv, capture_output=True, text=True, timeout=30, env=dict(os.environ)
@@ -103,12 +104,12 @@ def second_install_attempt(
         "--no-enable",
     ]
     env = dict(os.environ)
-    # Blank (not deleted): scitex-config loads dotenv on every resolution,
-    # so a deleted var is repopulated from the developer's real .env while
-    # a blank one still reads as unset after strip().
+    # Blank (not deleted): the $HOME/.env layer applies only to an ABSENT
+    # name, so a blank value keeps the developer's real ~/.env out while it
+    # still reads as unset after strip().
     env["SCITEX_GENAI_GATEWAY_API_KEY"] = " "
     first = subprocess.run(
-        install, capture_output=True, text=True, timeout=30, env=env
+        [*install, "--create-key"], capture_output=True, text=True, timeout=30, env=env
     )
     fresh_home = tmp_path / "fresh-home"
     env["SCITEX_DIR"] = str(fresh_home)

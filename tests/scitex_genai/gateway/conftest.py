@@ -45,9 +45,9 @@ def isolate_the_scitex_store(
     """
     previous = {name: os.environ.get(name) for name in ("SCITEX_DIR", GATEWAY_KEY_ENV)}
     os.environ["SCITEX_DIR"] = str(tmp_path_factory.mktemp("scitex"))
-    # scitex-config loads dotenv on every path resolution. A present blank
-    # value prevents python-dotenv from repopulating the developer's real key,
-    # while resolve_gateway_key still treats it as unset after ``strip()``.
+    # A present blank value keeps the developer's real ``$HOME/.env`` key out
+    # (the dotenv layer applies only to an ABSENT name), while
+    # resolve_gateway_key still treats it as unset after ``strip()``.
     get_scitex_dir()
     os.environ[GATEWAY_KEY_ENV] = " "
     yield

@@ -203,6 +203,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--log-level", default="info")
+    parser.add_argument(
+        "--create-key",
+        action="store_true",
+        help=(
+            "allow serve to MINT a new gateway key when none resolves "
+            "(environment, $HOME/.env, secrets file). Without it serve refuses: "
+            "clients may already hold a key, and minting would rotate it."
+        ),
+    )
     parser.add_argument("--uds", type=Path, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--gateway-build", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--gateway-incarnation", default=None, help=argparse.SUPPRESS)
@@ -228,6 +237,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-enable",
         action="store_true",
         help="write the unit only; skip daemon-reload and enable --now",
+    )
+    unit.add_argument(
+        "--create-key",
+        dest="unit_create_key",
+        action="store_true",
+        help=(
+            "first install only: MINT a gateway key when none resolves. Without "
+            "it install-unit refuses rather than create a key no client holds."
+        ),
     )
     restart = commands.add_parser(
         RESTART_UNIT,
@@ -307,7 +325,7 @@ def _telemetry_sink():
     return lambda line: log.info(line)
 
 
-def _persist_key(*, replacing_a_unit: bool) -> None:
+def _persist_key(*, replacing_a_unit: bool, create_key: bool = False) -> None:
     """Give the key a home before anything depends on it having one.
 
     Run at install time, from whatever shell the operator used, so a key that
@@ -342,7 +360,15 @@ def _persist_key(*, replacing_a_unit: bool) -> None:
                 f"{GATEWAY_KEY_ENV}=<value> first."
             ) from exc
     else:
-        key = resolve_gateway_key(create=True)
+        try:
+            key = resolve_gateway_key(create=create_key)
+        except CredentialError as exc:
+            raise SystemExit(
+                f"refusing to install: no gateway key resolved ({GATEWAY_KEY_ENV} "
+                f"in the environment, $HOME/.env, or {default_secrets_path()}). "
+                f"If clients already hold a key, write it into the secrets file "
+                f"first. On a genuinely new gateway, re-run with --create-key."
+            ) from exc
 
     # RESOLVING IS NOT PERSISTING, and this line is the whole function.
     # A key that resolved from the ENVIRONMENT lives only in this shell. The
@@ -352,13 +378,18 @@ def _persist_key(*, replacing_a_unit: bool) -> None:
     # scitex-compute-04 2026-09-07: install-unit printed "key environment
     # (kept; nothing written)" and wrote the shell-free unit anyway, leaving
     # exactly that gap open until the key was written by hand.
-    stored = key.path if key.origin != "environment" else write_key(key.value)
+    # The same holds for a key read from $HOME/.env: persist it in the file the
+    # shell-free unit reads, so the secrets file stays the gateway's own home.
+    stored = key.path if key.origin in ("file", "created") else write_key(key.value)
     log.info(f"scitex-genai-gateway: key {key.origin} -> {stored}")
 
 
 def _install_unit(args: argparse.Namespace) -> None:
     unit_dir = args.unit_dir if args.unit_dir is not None else DEFAULT_UNIT_DIR
-    _persist_key(replacing_a_unit=(Path(unit_dir) / UNIT_NAME).exists())
+    _persist_key(
+        replacing_a_unit=(Path(unit_dir) / UNIT_NAME).exists(),
+        create_key=args.unit_create_key,
+    )
     path = install_unit(
         host=args.host,
         port=args.port,
@@ -564,7 +595,15 @@ def main(
     else:
         codex_pool = CodexAccountPool.discover()
         backend = CodexBackend(codex_pool, CodexTransport(base_url=args.codex_base_url))
-    key = resolve_gateway_key(create=True)
+    try:
+        key = resolve_gateway_key(create=args.create_key)
+    except CredentialError as exc:
+        raise SystemExit(
+            f"refusing to serve: no gateway key resolved ({GATEWAY_KEY_ENV} in the "
+            f"environment, $HOME/.env, or {default_secrets_path()}). Minting one "
+            f"would rotate the key every client already holds. Restore the key, "
+            f"or pass --create-key on a genuinely new gateway."
+        ) from exc
     log.info(f"scitex-genai-gateway: key {key.origin}")
     identity = gateway_identity(
         build=args.gateway_build,
