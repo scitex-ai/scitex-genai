@@ -74,6 +74,31 @@ def _launch(tmp_path: Path):
     )
 
 
+def _sglang_launch(tmp_path: Path):
+    settings = ServeSettings(
+        base=tmp_path / "base",
+        logs=tmp_path / "logs",
+        cache_root=tmp_path / "cache",
+        vllm_bin=tmp_path / "venv" / "bin" / "vllm",
+        litellm_bin=tmp_path / "venv" / "bin" / "litellm",
+        bastion="bastion.example.org",
+        bastion_user="me",
+        litellm_master_key="sk-local",
+    )
+    conf = EngineConf(
+        key="model-sglang",
+        model_path=tmp_path / "weights",
+        served_name="model-sglang",
+        vllm_port=8768,
+        litellm_port=4003,
+        tunnel_port=18773,
+        max_model_len=1024,
+        engine="sglang",
+        sglang_image=tmp_path / "sglang.sif",
+    )
+    return render(settings, conf, {"PATH": "/usr/bin"})
+
+
 def _runner(
     tmp_path: Path,
     spawner: _Spawner,
@@ -129,6 +154,54 @@ def test_prepare_creates_every_cache_directory(tmp_path: Path):
         Path(launch.env[name]).is_dir()
         for name in ("HF_HOME", "VLLM_CACHE_ROOT", "FLASHINFER_WORKSPACE_BASE")
     )
+
+
+def test_prepare_creates_and_checks_engine_writable_directories(tmp_path: Path):
+    # Arrange
+    launch = _launch(tmp_path)
+    storage = tmp_path / "persistent-hicache"
+    launch = type(launch)(**{**launch.__dict__, "writable_dirs": (storage,)})
+
+    # Act
+    EngineRunner(launch, popen=_Spawner()).prepare()
+
+    # Assert
+    assert (
+        storage.is_dir(),
+        (storage / ".scitex-genai-write-probe").exists(),
+    ) == (True, False)
+
+
+def test_prepare_runs_sglang_capability_preflight(tmp_path: Path):
+    # Arrange
+    spawner = _Spawner()
+    launch = _sglang_launch(tmp_path)
+
+    # Act
+    EngineRunner(launch, popen=spawner).prepare()
+
+    # Assert
+    assert spawner.calls[0][0] == list(launch.engine_preflight_argv)
+
+
+def test_prepare_refuses_an_incompatible_sglang_image(tmp_path: Path):
+    # Arrange
+    class FailingSpawner:
+        def __call__(self, argv, stdout, stderr, env):
+            return _Proc(0, rc=1)
+
+    runner = EngineRunner(_sglang_launch(tmp_path), popen=FailingSpawner())
+
+    # Act
+    try:
+        runner.prepare()
+    except RuntimeError as exc:
+        error = str(exc)
+    else:
+        error = ""
+
+    # Assert
+    assert "capability validation failed; refusing to start" in error
 
 
 def test_run_once_is_ready_when_health_answers(tmp_path: Path):
@@ -216,4 +289,34 @@ def test_run_forever_starts_the_sidecar(tmp_path: Path):
     assert spawner.argvs("litellm")[0][:2] == [
         str(tmp_path / "venv" / "bin" / "litellm"),
         "--config",
+    ]
+
+
+def test_every_sglang_process_start_gets_a_distinct_metrics_generation(
+    tmp_path: Path,
+):
+    # Arrange
+    spawner = _Spawner(engine_alive_polls=0)
+    generations = iter(("1" * 32, "2" * 32))
+    runner = EngineRunner(
+        _sglang_launch(tmp_path),
+        popen=spawner,
+        http_get=lambda url: False,
+        engine_generation_factory=lambda: next(generations),
+        idle_limit_s=1,
+        poll_s=1,
+        sleep=lambda seconds: None,
+    )
+    runner.prepare()
+
+    # Act
+    runner.run_once()
+    runner.run_once()
+    engine_calls = [argv for argv, _ in spawner.calls if "sglang.launch_server" in argv]
+    labels = [argv[argv.index("--extra-metric-labels") + 1] for argv in engine_calls]
+
+    # Assert
+    assert labels == [
+        '{"scitex_engine_generation":"' + "1" * 32 + '"}',
+        '{"scitex_engine_generation":"' + "2" * 32 + '"}',
     ]

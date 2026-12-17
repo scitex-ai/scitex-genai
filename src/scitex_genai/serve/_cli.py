@@ -26,11 +26,18 @@ import shlex
 import sys
 from pathlib import Path
 
+from scitex_dev.store import StoreError
+
+from ._canary import publish_runtime_manifest, validate_runtime
 from ._conf import list_engines, load_engine
 from ._launch import book_serve_lease, render_hold_body
 from ._render import Launch, render
 from ._run import EngineRunner
 from ._settings import load_serve_settings
+
+import scitex_logging as slogging
+
+log = slogging.getLogger(__name__)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -68,10 +75,10 @@ def describe(launch: Launch) -> str:
             f"# engine {launch.key}",
             f"cache:   {launch.cache_dir}",
             f"health:  {launch.health_url}",
-            f"vllm:    {shlex.join(launch.vllm_argv)}",
+            f"{launch.engine_name}: {shlex.join(launch.engine_argv)}",
             f"litellm: {shlex.join(launch.litellm_argv)}",
             f"tunnel:  {shlex.join(launch.tunnel_argv)}",
-            f"logs:    {launch.vllm_log} {launch.litellm_log} {launch.tunnel_log}",
+            f"logs:    {launch.engine_log} {launch.litellm_log} {launch.tunnel_log}",
         ]
     )
 
@@ -126,11 +133,19 @@ def _launch_main(argv: list[str]) -> int:
             args.keys, settings, models_dir=models_dir, config_path=args.config
         )
     except (FileNotFoundError, ValueError) as exc:
-        print(f"scitex-genai-serve launch: {exc}", file=sys.stderr)
+        log.error(f"scitex-genai-serve launch: {exc}")
         return 2
     if args.dry_run:
-        print(body, end="")
+        sys.stdout.write(body + "\n")
         return 0
+    canary_keys = [key for key in args.keys if load_engine(key, models_dir).canary_only]
+    if canary_keys:
+        joined = ", ".join(canary_keys)
+        log.error(
+            "scitex-genai-serve launch: canary-only profiles require a separately "
+            f"held matching lease ({joined}); enter it with srun --overlap"
+        )
+        return 2
     lease = book_serve_lease(
         args.keys,
         settings,
@@ -143,7 +158,7 @@ def _launch_main(argv: list[str]) -> int:
         models_dir=models_dir,
         config_path=args.config,
     )
-    print(
+    log.info(
         f"scitex-genai-serve: booked persistent lease {args.lease} on {args.host}: {lease}"
     )
     return 0
@@ -157,24 +172,38 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.list:
         for key in list_engines(args.models_dir):
-            print(key)
+            sys.stdout.write(key + "\n")
         return 0
     if not args.key:
-        print(
-            "scitex-genai-serve: an engine key is required (see --list)",
-            file=sys.stderr,
-        )
+        log.error("scitex-genai-serve: an engine key is required (see --list)")
         return 2
     try:
         settings = load_serve_settings(args.config)
         conf = load_engine(args.key, args.models_dir)
     except (FileNotFoundError, ValueError) as exc:
-        print(f"scitex-genai-serve: {exc}", file=sys.stderr)
+        log.error(f"scitex-genai-serve: {exc}")
         return 2
-    launch = render(settings, conf, dict(os.environ))
+    runtime_env = dict(os.environ)
+    manifest = None
+    if not args.dry_run:
+        try:
+            manifest = validate_runtime(conf, runtime_env)
+        except ValueError as exc:
+            log.error(f"scitex-genai-serve: {exc}")
+            return 2
+    launch = render(settings, conf, runtime_env)
     if args.dry_run:
-        print(describe(launch))
+        sys.stdout.write(describe(launch) + "\n")
         return 0
+    if manifest is not None:
+        try:
+            destination = publish_runtime_manifest(manifest)
+        except StoreError as exc:
+            log.error(
+                f"scitex-genai-serve: cannot publish canary incarnation: {exc}"
+            )
+            return 2
+        log.info(f"scitex-genai-serve: canary incarnation -> {destination}")
     EngineRunner(launch).run_forever()
     return 0
 

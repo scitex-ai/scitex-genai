@@ -3,7 +3,7 @@
 Everything an engine launch needs that is about the SITE rather than the
 MODEL -- the scratch base, the log directory, the node-local cache root, the
 vLLM and LiteLLM binaries, the bastion the reverse tunnel climbs, the LiteLLM
-master key -- lives here, read through scitex-config (direct -> file ->
+primary key -- lives here, read through scitex-config (direct -> file ->
 environment -> default), and never in the package. Unlike the gateway there
 are no usable defaults for the base or the bastion, so a missing section is
 an error that names the file, not a silent launch into the wrong place.
@@ -49,6 +49,7 @@ class ServeSettings:
     bastion: str
     bastion_user: str
     litellm_master_key: str
+    apptainer_bin: Path = Path("/usr/bin/apptainer")
     cuda_home: Path | None = None
     proxy_command: str = ""
     serve_bin: Path | None = None
@@ -56,7 +57,14 @@ class ServeSettings:
     source: Path | None = None
 
     def __post_init__(self) -> None:
-        for name in ("base", "logs", "cache_root", "vllm_bin", "litellm_bin"):
+        for name in (
+            "base",
+            "logs",
+            "cache_root",
+            "vllm_bin",
+            "litellm_bin",
+            "apptainer_bin",
+        ):
             value = getattr(self, name)
             if not Path(value).is_absolute():
                 raise ValueError(
@@ -107,6 +115,7 @@ def load_serve_settings(config_path: Path | str | None = None) -> ServeSettings:
         bastion=str(get("bastion") or ""),
         bastion_user=str(get("bastion_user", getpass.getuser())),
         litellm_master_key=str(get("litellm_master_key") or ""),
+        apptainer_bin=Path(str(get("apptainer_bin", "/usr/bin/apptainer"))),
         cuda_home=Path(str(get("cuda_home"))) if get("cuda_home") else None,
         proxy_command=str(get("proxy_command", "") or ""),
         serve_bin=Path(str(get("serve_bin"))) if get("serve_bin") else None,

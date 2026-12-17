@@ -16,6 +16,7 @@ driven in tests with hand-written doubles on real temporary directories.
 
 from __future__ import annotations
 
+import secrets
 import subprocess
 import threading
 import time
@@ -23,8 +24,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import scitex_logging as slogging
+
 from ._ready import READY, Readiness, probe_health, wait_ready
-from ._render import CACHE_SUBDIRS, Launch
+from ._render import CACHE_SUBDIRS, SGLANG_ENGINE_GENERATION_PLACEHOLDER, Launch
+
+
+def _log_message(message: str) -> None:
+    """Default engine log line: prefix-free stdout via scitex-logging."""
+    slogging.getPlainConsole(__name__).emit(message)
 
 Popen = Callable[..., Any]
 Log = Callable[[str], None]
@@ -45,24 +53,26 @@ class EngineRunner:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         http_get: Callable[[str], bool] = probe_health,
-        log: Log = print,
+        log: Log | None = None,
         engine_restart_s: float = 15.0,
         sidecar_restart_s: float = 10.0,
         tunnel_retry_s: float = 20.0,
         idle_limit_s: float = 1800.0,
         poll_s: float = 15.0,
+        engine_generation_factory: Callable[[], str] = lambda: secrets.token_hex(16),
     ) -> None:
         self.launch = launch
         self._popen = popen
         self._sleep = sleep
         self._clock = clock
         self._http_get = http_get
-        self._log = log
+        self._log = log if log is not None else _log_message
         self.engine_restart_s = engine_restart_s
         self.sidecar_restart_s = sidecar_restart_s
         self.tunnel_retry_s = tunnel_retry_s
         self.idle_limit_s = idle_limit_s
         self.poll_s = poll_s
+        self._engine_generation_factory = engine_generation_factory
         self._stop = threading.Event()
         self._tunnel_thread: threading.Thread | None = None
         self._sidecar_thread: threading.Thread | None = None
@@ -77,8 +87,18 @@ class EngineRunner:
         Path(self.launch.env["HOME"], ".cache", "flashinfer").mkdir(
             parents=True, exist_ok=True
         )
+        for path in self.launch.writable_dirs:
+            path.mkdir(parents=True, exist_ok=True)
+            probe = path / ".scitex-genai-write-probe"
+            try:
+                probe.write_bytes(b"")
+                probe.unlink()
+            except OSError as exc:
+                raise RuntimeError(
+                    f"engine writable directory is not writable: {path}"
+                ) from exc
         for log_path in (
-            self.launch.vllm_log,
+            self.launch.engine_log,
             self.launch.litellm_log,
             self.launch.tunnel_log,
         ):
@@ -87,6 +107,18 @@ class EngineRunner:
         Path(self.launch.litellm_config_path).write_text(
             self.launch.litellm_config_text
         )
+        if self.launch.engine_preflight_argv is not None:
+            proc = self._spawn(
+                self.launch.engine_preflight_argv,
+                self.launch.engine_log,
+                self.launch.env,
+            )
+            rc = proc.wait()
+            if rc != 0:
+                raise RuntimeError(
+                    "SGLang image capability validation failed; refusing to start "
+                    f"{self.launch.key} (rc={rc}; see {self.launch.engine_log})"
+                )
 
     # -- the three loops -----------------------------------------------------
     def _spawn(self, argv: tuple[str, ...], log_path: Path, env: dict[str, str]) -> Any:
@@ -156,9 +188,26 @@ class EngineRunner:
         """Start the engine, wait for it, open the tunnel on first health, hold until it exits."""
         self.engine_starts += 1
         self._append(
-            self.launch.vllm_log, f"[{_stamp()}] starting engine {self.launch.key}"
+            self.launch.engine_log, f"[{_stamp()}] starting engine {self.launch.key}"
         )
-        proc = self._spawn(self.launch.vllm_argv, self.launch.vllm_log, self.launch.env)
+        engine_argv = self.launch.engine_argv
+        if self.launch.engine_name == "sglang":
+            generation = self._engine_generation_factory()
+            if len(generation) != 32 or any(
+                ch not in "0123456789abcdef" for ch in generation
+            ):
+                raise RuntimeError(
+                    "engine generation factory must return lowercase hex"
+                )
+            engine_argv = tuple(
+                value.replace(SGLANG_ENGINE_GENERATION_PLACEHOLDER, generation)
+                for value in engine_argv
+            )
+            if engine_argv == self.launch.engine_argv:
+                raise RuntimeError(
+                    "SGLang launch is missing its generation placeholder"
+                )
+        proc = self._spawn(engine_argv, self.launch.engine_log, self.launch.env)
         readiness = wait_ready(
             self.launch.health_url,
             process_alive=lambda: proc.poll() is None,
@@ -181,7 +230,7 @@ class EngineRunner:
             self._log(f"[serve] engine {self.launch.key} not ready: {readiness.reason}")
         proc.wait()
         self._append(
-            self.launch.vllm_log,
+            self.launch.engine_log,
             f"[{_stamp()}] engine exited; restart {self.engine_restart_s:.0f}s",
         )
         return readiness

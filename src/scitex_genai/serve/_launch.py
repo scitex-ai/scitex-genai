@@ -7,7 +7,7 @@ renders the BODY -- one supervised step per engine, one engine per GPU
 (operator ruling 2026-08-15: TP=1, one instance per card), ``wait`` at the
 end so the batch shell stays alive for SLURM.
 
-THREE THINGS THE BODY DELIBERATELY DOES NOT DO, each measured on Spartan:
+THREE THINGS THE BODY DELIBERATELY DOES NOT DO, each measured on the HPC system:
 - It sets no ``CUDA_VISIBLE_DEVICES``: each engine's conf exports its own and
   the serve command hands it to the engine; setting it here would put both
   replicas on one card.
@@ -87,7 +87,7 @@ def render_hold_body(
         "  local key=$1",
         "  while true; do",
         '    echo "[serve-launch] $(date -u +%FT%TZ) starting step for $key" >&2',
-        '    "$SRUN" --overlap --ntasks=1 --exact bash -c "$SERVE $key"',
+        '    "$SRUN" --overlap --nodes=1 --ntasks=1 --exact --gres=gpu:1 bash -c "$SERVE $key"',
         "    rc=$?",
         f'    echo "[serve-launch] $(date -u +%FT%TZ) step $key exited rc=$rc; restart in {restart_s}s" >&2',
         '    if [ "$rc" -eq 127 ]; then',
@@ -140,10 +140,21 @@ def book_serve_lease(
         partition=partition,
         time=time,
         job_name=name,
-        extra_sbatch_args=[f"--gpus={gpus}"],
+        # A model-serving lease is node-local. ``--gpus=H100:2`` alone may be
+        # satisfied by one GPU on each of two nodes; the resulting TP=2 engine
+        # cannot start, and even a TP=1 hold body gets an ambiguous multi-node
+        # step. Keep the requested cards on one node deterministically.
+        extra_sbatch_args=["--nodes=1", f"--gpus-per-node={gpus}"],
     )
     if book is None:
-        from scitex_hpc._reservation import Reservation
+        try:
+            from scitex_hpc._reservation import Reservation
+        except (
+            ImportError
+        ) as exc:  # pragma: no cover - depends on the extra being installed
+            raise RuntimeError(
+                "serve launch needs scitex-hpc (install scitex-genai[serve])"
+            ) from exc
 
         book = Reservation.book
     return book(config, persistent=True, hold_body=body)

@@ -1,11 +1,24 @@
 ---
 description: |
   [TOPIC] CLI Reference
-  [DETAILS] Start the authenticated Anthropic-compatible Codex subscription gateway with scitex-genai-gateway or python -m scitex_genai.
+  [DETAILS] List/show named endpoints with scitex-genai-endpoints; start the authenticated Anthropic-compatible Codex subscription gateway with scitex-genai-gateway or python -m scitex_genai.
 tags: [scitex-genai-cli-reference]
 ---
 
 # CLI Reference
+
+## Endpoints
+
+```bash
+scitex-genai-endpoints list [--json] [--config PATH]
+scitex-genai-endpoints show NAME [--json] [--config PATH]
+```
+
+Lists the named OpenAI-compatible endpoints from `endpoints:` in
+`~/.scitex/genai/config.yaml` and `<project>/.scitex/genai/config.yaml`
+(project wins per name). Shows where each key is read from, never the key.
+An unknown name exits 2 with the configured names. See
+[12_endpoints.md](12_endpoints.md).
 
 ## Gateway
 
@@ -17,6 +30,22 @@ scitex-genai-gateway \
 ```
 
 `python -m scitex_genai` accepts the same arguments.
+
+For a deployed inference gateway, drain before restarting:
+
+```bash
+scitex-genai-gateway restart-unit --drain-timeout-s 1800
+```
+
+`restart-unit` crosses the live gateway's atomic admission barrier before it
+invokes systemd. During the bounded wait `/health` returns HTTP 503 with
+`status: draining` and `ready: false`. A timeout refuses the restart and leaves
+admission closed; explicitly `POST /admin/resume` only after abandoning the
+release.
+
+The barrier returns success only after both `in_flight` and `queued` ownership
+are zero; the command then restarts the systemd user unit while admission is
+still closed.
 
 | Option | Default | Meaning |
 | --- | --- | --- |

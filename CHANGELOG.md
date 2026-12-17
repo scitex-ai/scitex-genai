@@ -7,6 +7,107 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-17
+
+0.2.2 and 0.2.3 were prepared but never published to PyPI; 0.2.4 is the
+first release after 0.2.1 and also carries the 0.2.2 changes below.
+
+**Behaviour change:** images are no longer shrunk to a 512-px JPEG. The
+original image is sent at full size with its real MIME type (see Fixed), so
+image requests can use more input tokens and bytes than before. Resize images
+yourself before passing them if you relied on the old cap.
+
+### Added
+
+- `scitex_genai.endpoints`: named OpenAI-compatible endpoints configured
+  under `endpoints:` in `~/.scitex/genai/config.yaml` and the project's
+  `.scitex/genai/config.yaml` (project wins per name; Python arguments win
+  over both). Each entry gives `base_url`, `model`, an optional `label` and
+  `context_tokens`, and `api_key_file` or `api_key_env`. `api_key_file` is
+  read again before every request, so a key file rewritten in place is used
+  by the next request. `GenAI(endpoint="tsubame")` uses one;
+  `endpoints.get(name)` raises `UnknownEndpointError` listing the configured
+  names. CLI: `scitex-genai-endpoints list` / `show NAME` (never prints a key).
+- `GenAI(...).complete(prompt, images=...)`: a non-streaming request that
+  returns a `Completion` with `.text` and `.usage` (`input_tokens`,
+  `output_tokens`, `total_tokens`) and raises on failure. `last_usage` holds
+  the most recent request's tokens on every handler.
+- `scitex_genai.conversation`: a conversation that continues across a model
+  switch and a fallback. `history_budget` (tokens per destination),
+  `fit_history` (newest turns that fit), `switch_note` (one system line for a
+  newly chosen model), `Conversation` (all three, recording only answered
+  turns) and the `scitex-genai-conversation` CLI (`fit`, `budget`). Moved
+  from the SciTeX Hub assistant pane (scitex-hub#1635), which now calls it.
+
+### Fixed
+
+- Image parts keep their real MIME type. PNG/JPEG/WebP/GIF input is sent
+  unchanged and labelled with the type its bytes carry (or the
+  `{"data": ..., "mime_type": ...}` the caller states). Before, every image was
+  re-encoded to a 512-px JPEG, and base64 input of any type was labelled
+  `image/jpeg`. Other formats are converted losslessly to PNG.
+
+- The gateway key now resolves from the environment, then `$HOME/.env`,
+  then `$SCITEX_DIR/genai/secrets`. Before scitex-config 0.4.0, every
+  `get_scitex_dir()` call copied `~/.env` into `os.environ`, so the
+  "environment" layer silently carried the key that fleet hosts keep in
+  `~/.env`. scitex-config 0.4.0 removed that side effect (scitex-config#47).
+  Without an explicit layer, clients would have found no key, and
+  `serve`/`install-unit` would have minted a replacement and rotated the key
+  every client holds. Only `SCITEX_GENAI_GATEWAY_API_KEY` is read, nothing is
+  exported, and a set-but-blank variable still blocks the file, as before.
+  `install-unit` persists a `.env`-sourced key into the secrets file. Works
+  with scitex-config 0.3.x and 0.4.x.
+
+### Changed
+
+- `serve` and `install-unit` no longer mint a gateway key on their own when
+  none resolves. They exit with an error naming the places they looked.
+  Minting now needs an explicit `--create-key` (on `install-unit`, only for a
+  first install). A host that lost track of its key should fail loudly, not
+  rotate the key every client holds.
+
+### Added
+
+- Gateway generations can now roll behind a stable systemd socket proxy: a
+  candidate is verified on its private Unix socket and through the public
+  frontend before the old process gracefully drains admitted and queued work.
+  Health exposes build, installed-code fingerprint, process incarnation and
+  frontend generation; retained units support atomic rollback, and bounded
+  hashed sticky/QoS metadata is shared across generations.
+
+### Changed
+
+- Local gateway upstreams now use one structured
+  `gateway.inference_upstreams` schema with a non-secret label, URL, and
+  measured token capacity per member. Placement rejects incapable members and
+  balances feasible new sessions by normalized token pressure. Bare URL lists,
+  `HOIST_UPSTREAM`, `--inference-upstream`, and the uniform global token-capacity
+  setting are retired; deployment migration is documented in the gateway guide.
+
+### Fixed
+
+- Each supervised engine step now requests exactly one node and one GPU, so
+  multi-engine leases work when Slurm distributes their GPUs across nodes.
+- Gateway drained restarts now cross one admission-locked, server-side empty
+  barrier before systemd cutover. Draining health is non-ready, and a bounded
+  timeout leaves admission closed with exact remaining ownership counts.
+
+## [0.2.2] - 2026-10-04
+
+### Added
+
+- Typed one-call Systemone decisions with explicit provider, model, account
+  label, choices, HOLD outcome and request/response limits. The existing text
+  and streaming APIs remain unchanged.
+
+### Fixed
+
+- Decision responses that echo the request credential are withheld, while
+  accepted responses retain the original payload and reported model metadata.
+- Gateway tests now wait for the admitted upstream request before exercising
+  the existing failure fence, preserving the fast-failure and cleanup checks.
+
 ## [0.2.0] - 2026-09-05
 
 ### Added
