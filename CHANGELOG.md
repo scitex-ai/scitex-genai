@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-17
+
+0.2.2 and 0.2.3 were prepared but never published to PyPI; 0.2.4 is the
+first release after 0.2.1 and also carries the 0.2.2 changes below.
+
 ### Added
 
 - `scitex_genai.conversation`: a conversation that continues across a model
