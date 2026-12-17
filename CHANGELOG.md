@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `scitex_genai.conversation`: a conversation that continues across a model
+  switch and a fallback. `history_budget` (tokens per destination),
+  `fit_history` (newest turns that fit), `switch_note` (one system line for a
+  newly chosen model), `Conversation` (all three, recording only answered
+  turns) and the `scitex-genai-conversation` CLI (`fit`, `budget`). Moved
+  from the SciTeX Hub assistant pane (scitex-hub#1635), which now calls it.
+
 ### Fixed
 
 - The gateway key now resolves from the environment, then `$HOME/.env`,
