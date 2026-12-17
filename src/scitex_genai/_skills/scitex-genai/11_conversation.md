@@ -1,6 +1,10 @@
 ---
-tags: [scitex-genai, conversation, llm, history, fallback]
-description: Keep a conversation going across a model switch or a fallback, with a per-destination history budget in tokens.
+tags: [scitex-genai-conversation, scitex-genai, conversation, history, fallback]
+description: |
+  [TOPIC] Conversation continuity
+  [DETAILS] Keep a conversation going across a model switch or a fallback:
+  per-destination history budget in tokens, the newest turns that fit, one
+  switch note for a newly chosen model, and only answered turns recorded.
 ---
 
 # Conversation continuity
