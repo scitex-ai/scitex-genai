@@ -1,11 +1,24 @@
 ---
 description: |
   [TOPIC] CLI Reference
-  [DETAILS] Start the authenticated Anthropic-compatible Codex subscription gateway with scitex-genai-gateway or python -m scitex_genai.
+  [DETAILS] List/show named endpoints with scitex-genai-endpoints; start the authenticated Anthropic-compatible Codex subscription gateway with scitex-genai-gateway or python -m scitex_genai.
 tags: [scitex-genai-cli-reference]
 ---
 
 # CLI Reference
+
+## Endpoints
+
+```bash
+scitex-genai-endpoints list [--json] [--config PATH]
+scitex-genai-endpoints show NAME [--json] [--config PATH]
+```
+
+Lists the named OpenAI-compatible endpoints from `endpoints:` in
+`~/.scitex/genai/config.yaml` and `<project>/.scitex/genai/config.yaml`
+(project wins per name). Shows where each key is read from, never the key.
+An unknown name exits 2 with the configured names. See
+[12_endpoints.md](12_endpoints.md).
 
 ## Gateway
 

@@ -17,6 +17,18 @@ from ._BaseGenAI import BaseGenAI
 
 log = slogging.getLogger(__name__)
 
+#: Sent when an endpoint needs no key: the client refuses an empty one.
+_NO_KEY = "EMPTY"
+
+
+def image_url_part(item: dict) -> dict:
+    """One internal ``_image`` part as an OpenAI ``image_url`` part, real MIME kept."""
+    mime_type = item.get("_mime") or "image/jpeg"
+    return {
+        "type": "image_url",
+        "image_url": {"url": f"data:{mime_type};base64,{item['_image']}"},
+    }
+
 """Functions & Classes"""
 
 
@@ -33,8 +45,13 @@ class OpenAI(BaseGenAI):
         chat_history=None,
         max_tokens=None,
         base_url=None,
+        api_key_source=None,
     ):
         self.passed_model = model
+        if api_key_source is not None:
+            # Read now so a missing key fails at construction; read again
+            # before every request (see BaseGenAI._current_api_key).
+            api_key = api_key_source() or _NO_KEY
 
         # import scitex
         # scitex_str.print_debug()
@@ -69,6 +86,7 @@ class OpenAI(BaseGenAI):
             chat_history=chat_history,
             max_tokens=max_tokens,
             base_url=base_url,
+            api_key_source=api_key_source,
         )
 
     def _init_client(
@@ -76,6 +94,12 @@ class OpenAI(BaseGenAI):
     ):
         client = _OpenAI(api_key=self.api_key, base_url=self.base_url)
         return client
+
+    def _request_client(self):
+        """The client for the next request, with the key read again if it has a source."""
+        if self._api_key_source is None:
+            return self.client
+        return self.client.with_options(api_key=self._current_api_key() or _NO_KEY)
 
     def _api_call_static(self):
         kwargs = dict(
@@ -106,9 +130,11 @@ class OpenAI(BaseGenAI):
         # scitex.gen.printc(kwargs.get("reasoning_effort"))
         # scitex_str.print_debug()
 
-        output = self.client.chat.completions.create(**kwargs)
-        self.input_tokens += output.usage.prompt_tokens
-        self.output_tokens += output.usage.completion_tokens
+        output = self._request_client().chat.completions.create(**kwargs)
+        usage = getattr(output, "usage", None)
+        if usage is not None:
+            self.input_tokens += getattr(usage, "prompt_tokens", 0) or 0
+            self.output_tokens += getattr(usage, "completion_tokens", 0) or 0
 
         out_text = output.choices[0].message.content
 
@@ -135,7 +161,7 @@ class OpenAI(BaseGenAI):
                 yield char
             return
 
-        stream = self.client.chat.completions.create(**kwargs)
+        stream = self._request_client().chat.completions.create(**kwargs)
         buffer = ""
 
         for chunk in stream:
@@ -173,14 +199,10 @@ class OpenAI(BaseGenAI):
                     if item["type"] == "text":
                         content.append({"type": "text", "text": item["text"]})
                     elif item["type"] == "_image":
-                        content.append(
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": f"data:image/jpeg;base64,{item['_image']}"
-                                },
-                            }
-                        )
+                        content.append(image_url_part(item))
+                    else:
+                        # Already in wire form (formatted on an earlier turn).
+                        content.append(item)
                 formatted_msg = {"role": msg["role"], "content": content}
             else:
                 formatted_msg = {
