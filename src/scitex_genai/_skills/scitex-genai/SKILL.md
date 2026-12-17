@@ -48,6 +48,7 @@ on attribute access — import paths are stable as features land.
 - [03_python-api.md](03_python-api.md) — `GenAI` class signature, instance state, errors.
 - [04_cli-reference.md](04_cli-reference.md) — gateway command, options, and environment requirements.
 - [06_http-api.md](06_http-api.md) — Claude Code-compatible endpoint, Codex OAuth accounts, quota-aware routing.
+- [11_conversation.md](11_conversation.md) — continue a conversation across a model switch or fallback; per-destination history budget.
 - [10_llm.md](10_llm.md) — full provider table, cost tracking internals, opt-in litellm backend.
 - [20_env-vars.md](20_env-vars.md) — provider API keys, self-hosted `SCITEX_GENAI_*` endpoint vars, `SCITEX_GENAI_BACKEND` switch.
 
