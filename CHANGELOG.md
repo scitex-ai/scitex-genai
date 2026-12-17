@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-17
+
+0.2.2 and 0.2.3 were prepared but never published to PyPI; 0.2.4 is the
+first release after 0.2.1 and also carries the 0.2.2 changes below.
+
+**Behaviour change:** images are no longer shrunk to a 512-px JPEG. The
+original image is sent at full size with its real MIME type (see Fixed), so
+image requests can use more input tokens and bytes than before. Resize images
+yourself before passing them if you relied on the old cap.
+
 ### Added
 
 - `scitex_genai.endpoints`: named OpenAI-compatible endpoints configured
@@ -22,22 +32,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns a `Completion` with `.text` and `.usage` (`input_tokens`,
   `output_tokens`, `total_tokens`) and raises on failure. `last_usage` holds
   the most recent request's tokens on every handler.
-
-### Fixed
-
-- Image parts keep their real MIME type. PNG/JPEG/WebP/GIF input is sent
-  unchanged and labelled with the type its bytes carry (or the
-  `{"data": ..., "mime_type": ...}` the caller states). Before, every image was
-  re-encoded to a 512-px JPEG, and base64 input of any type was labelled
-  `image/jpeg`. Other formats are converted losslessly to PNG.
-
-## [0.2.4] - 2026-12-17
-
-0.2.2 and 0.2.3 were prepared but never published to PyPI; 0.2.4 is the
-first release after 0.2.1 and also carries the 0.2.2 changes below.
-
-### Added
-
 - `scitex_genai.conversation`: a conversation that continues across a model
   switch and a fallback. `history_budget` (tokens per destination),
   `fit_history` (newest turns that fit), `switch_note` (one system line for a
@@ -46,6 +40,12 @@ first release after 0.2.1 and also carries the 0.2.2 changes below.
   from the SciTeX Hub assistant pane (scitex-hub#1635), which now calls it.
 
 ### Fixed
+
+- Image parts keep their real MIME type. PNG/JPEG/WebP/GIF input is sent
+  unchanged and labelled with the type its bytes carry (or the
+  `{"data": ..., "mime_type": ...}` the caller states). Before, every image was
+  re-encoded to a 512-px JPEG, and base64 input of any type was labelled
+  `image/jpeg`. Other formats are converted losslessly to PNG.
 
 - The gateway key now resolves from the environment, then `$HOME/.env`,
   then `$SCITEX_DIR/genai/secrets`. Before scitex-config 0.4.0, every
