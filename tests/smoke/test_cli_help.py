@@ -18,6 +18,7 @@ CLIS = [
     "scitex_genai.gateway._cli",
     "scitex_genai.serve._cli",
     "scitex_genai.benchmark._sglang_ab",
+    "scitex_genai.endpoints._cli",
 ]
 
 

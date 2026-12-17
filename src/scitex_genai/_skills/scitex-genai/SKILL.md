@@ -30,6 +30,7 @@ umbrella `scitex-python` exposes this package as `scitex.genai`.
 | Submodule                    | Status      | Notes                                                            |
 | ---------------------------- | ----------- | ---------------------------------------------------------------- |
 | `scitex_genai.llm`           | implemented | Unified provider factory `GenAI`. Opt-in litellm backend via `backend="litellm"`. |
+| `scitex_genai.endpoints`     | implemented | Named OpenAI-compatible endpoints from `~/.scitex/genai/config.yaml`; CLI `scitex-genai-endpoints`. |
 | `scitex_genai.gateway`       | implemented | Anthropic Messages endpoint backed by Codex subscription accounts. |
 | `scitex_genai.agent`         | reserved    | Wrapper over `claude-agent-sdk` and friends.                     |
 | `scitex_genai.image`         | reserved    | Image generation / editing.                                      |
@@ -49,6 +50,7 @@ on attribute access — import paths are stable as features land.
 - [04_cli-reference.md](04_cli-reference.md) — gateway command, options, and environment requirements.
 - [06_http-api.md](06_http-api.md) — Claude Code-compatible endpoint, Codex OAuth accounts, quota-aware routing.
 - [11_conversation.md](11_conversation.md) — continue a conversation across a model switch or fallback; per-destination history budget.
+- [12_endpoints.md](12_endpoints.md) — named OpenAI-compatible endpoints (`GenAI(endpoint="tsubame")`), key file re-read per request, `.complete()` with token usage, real image MIME types.
 - [10_llm.md](10_llm.md) — full provider table, cost tracking internals, opt-in litellm backend.
 - [20_env-vars.md](20_env-vars.md) — provider API keys, self-hosted `SCITEX_GENAI_*` endpoint vars, `SCITEX_GENAI_BACKEND` switch.
 

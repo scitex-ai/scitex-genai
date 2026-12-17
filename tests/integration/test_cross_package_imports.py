@@ -43,6 +43,7 @@ import pytest
 CROSS_PACKAGE_IMPORTS = [
     'scitex',
     'scitex_config',
+    'scitex_config._ecosystem',
     'scitex_dev',
     'scitex_dev.status',
     'scitex_dev.store',

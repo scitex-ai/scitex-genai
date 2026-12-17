@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `scitex_genai.endpoints`: named OpenAI-compatible endpoints configured
+  under `endpoints:` in `~/.scitex/genai/config.yaml` and the project's
+  `.scitex/genai/config.yaml` (project wins per name; Python arguments win
+  over both). Each entry gives `base_url`, `model`, an optional `label` and
+  `context_tokens`, and `api_key_file` or `api_key_env`. `api_key_file` is
+  read again before every request, so a key file rewritten in place is used
+  by the next request. `GenAI(endpoint="tsubame")` uses one;
+  `endpoints.get(name)` raises `UnknownEndpointError` listing the configured
+  names. CLI: `scitex-genai-endpoints list` / `show NAME` (never prints a key).
+- `GenAI(...).complete(prompt, images=...)`: a non-streaming request that
+  returns a `Completion` with `.text` and `.usage` (`input_tokens`,
+  `output_tokens`, `total_tokens`) and raises on failure. `last_usage` holds
+  the most recent request's tokens on every handler.
+
+### Fixed
+
+- Image parts keep their real MIME type. PNG/JPEG/WebP/GIF input is sent
+  unchanged and labelled with the type its bytes carry (or the
+  `{"data": ..., "mime_type": ...}` the caller states). Before, every image was
+  re-encoded to a 512-px JPEG, and base64 input of any type was labelled
+  `image/jpeg`. Other formats are converted losslessly to PNG.
+
 ## [0.2.4] - 2026-12-17
 
 0.2.2 and 0.2.3 were prepared but never published to PyPI; 0.2.4 is the

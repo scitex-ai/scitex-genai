@@ -40,8 +40,11 @@ def _resolve_backend(backend):
     return backend
 
 
+DEFAULT_MODEL = "gpt-3.5-turbo"
+
+
 def genai_factory(
-    model="gpt-3.5-turbo",
+    model=None,
     stream=False,
     api_key=None,
     seed=None,
@@ -52,18 +55,40 @@ def genai_factory(
     base_url=None,
     provider=None,
     backend=None,
+    endpoint=None,
 ):
     """Factory function to create an instance of an AI model handler.
 
+    model : str, optional
+        Model name; defaults to the endpoint's model, else "gpt-3.5-turbo".
     backend : {"default", "litellm"}, optional
         "litellm" routes ANY provider through the single litellm-backed
         handler (one OpenAI-compatible code path). Defaults to the
         SCITEX_GENAI_BACKEND env var, then to the per-provider classes.
+    endpoint : str or scitex_genai.endpoints.Endpoint, optional
+        A named OpenAI-compatible endpoint (``"tsubame"``) from the
+        ``endpoints:`` section of ``~/.scitex/genai/config.yaml`` (or the
+        project's). It supplies ``base_url``, ``model`` and the key; an
+        explicit ``model`` / ``base_url`` / ``api_key`` argument wins. Its
+        ``api_key_file`` is read again before every request.
     """
     backend = _resolve_backend(backend)
     AVAILABLE_MODELS = MODELS.name.tolist()
+    api_key_source = None
 
-    if model in AVAILABLE_MODELS:
+    if endpoint is not None:
+        from ..endpoints import get as get_endpoint
+
+        resolved = get_endpoint(endpoint, model=model, base_url=base_url)
+        model, base_url, provider = resolved.model, resolved.base_url, "OpenAI"
+        if api_key is None:
+            api_key_source = resolved.api_key
+    elif model is None:
+        model = DEFAULT_MODEL
+
+    if endpoint is not None:
+        pass  # A named endpoint is always OpenAI-compatible (resolved above).
+    elif model in AVAILABLE_MODELS:
         # Known model: resolve provider from the MODELS table (today's behavior).
         provider = MODELS[MODELS.name == model].provider.iloc[0]
     else:
@@ -98,6 +123,8 @@ def genai_factory(
         chat_history=chat_history,
         max_tokens=max_tokens,
     )
+    if api_key_source is not None:
+        kwargs["api_key_source"] = api_key_source
 
     # Opt-in litellm backend: ONE OpenAI-compatible code path for every
     # provider and for self-hosted endpoints. The default dispatch below is

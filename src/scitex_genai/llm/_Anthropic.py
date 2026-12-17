@@ -89,7 +89,7 @@ class Anthropic(BaseGenAI):
                                 "type": "image",
                                 "source": {
                                     "type": "base64",
-                                    "media_type": "image/jpeg",
+                                    "media_type": item.get("_mime") or "image/jpeg",
                                     "data": item["_image"],
                                 },
                             }

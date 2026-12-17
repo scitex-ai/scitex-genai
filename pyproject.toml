@@ -142,6 +142,7 @@ all = [
 scitex-genai-gateway = "scitex_genai.gateway._cli:main"
 scitex-genai-serve = "scitex_genai.serve._cli:main"
 scitex-genai-conversation = "scitex_genai.conversation._cli:main"
+scitex-genai-endpoints = "scitex_genai.endpoints._cli:main"
 scitex-genai-sglang-ab = "scitex_genai.benchmark._sglang_ab:main"
 
 [project.urls]
