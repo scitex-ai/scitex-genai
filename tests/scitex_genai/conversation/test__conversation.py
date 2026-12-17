@@ -2,7 +2,6 @@
 
 import io
 import json
-import sys
 
 from scitex_genai.conversation import (
     Conversation,
@@ -23,23 +22,29 @@ def _long_turns(n: int) -> list[dict]:
 
 
 def test_the_estimate_counts_japanese_per_character_and_ascii_per_three_bytes():
-    assert (
-        estimate_tokens("あいう"),
-        estimate_tokens("abcdef"),
-        estimate_tokens(""),
-    ) == (
-        3,
-        2,
-        0,
-    )
+    # Arrange
+    texts = ("あいう", "abcdef", "")
+
+    # Act
+    counts = tuple(estimate_tokens(t) for t in texts)
+
+    # Assert
+    assert counts == (3, 2, 0)
 
 
 def test_the_budget_is_the_entrys_own_else_its_context_less_room_else_the_default():
-    assert (
-        history_budget(history_tokens=500, context_tokens=131072),
-        history_budget(context_tokens=131072),
-        history_budget(),
-    ) == (500, 131072 - 32768, 3000)
+    # Arrange
+    entries = (
+        {"history_tokens": 500, "context_tokens": 131072},
+        {"context_tokens": 131072},
+        {},
+    )
+
+    # Act
+    budgets = tuple(history_budget(**e) for e in entries)
+
+    # Assert
+    assert budgets == (500, 131072 - 32768, 3000)
 
 
 def test_a_large_budget_keeps_everything_a_small_one_the_newest_tail():
@@ -58,6 +63,7 @@ def test_a_large_budget_keeps_everything_a_small_one_the_newest_tail():
 
 
 def test_other_roles_and_empty_turns_are_dropped_and_content_is_accepted():
+    # Arrange
     turns = [
         {"role": "system", "text": "no"},
         {"role": "user", "content": "hi"},
@@ -65,7 +71,12 @@ def test_other_roles_and_empty_turns_are_dropped_and_content_is_accepted():
         "not a turn",
         {"role": "assistant", "text": "hello"},
     ]
-    assert fit_history(turns, 100) == [
+
+    # Act
+    kept = fit_history(turns, 100)
+
+    # Assert
+    assert kept == [
         {"role": "user", "content": "hi"},
         {"role": "assistant", "content": "hello"},
     ]
@@ -121,21 +132,22 @@ def test_an_unanswered_send_is_neither_history_nor_a_change():
     )
 
 
-def test_the_cli_prints_the_kept_turns_and_the_budget(monkeypatch, capsys):
+def test_the_cli_writes_the_kept_turns_and_the_budget():
     # Arrange
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(_long_turns(40))))
+    stdin = io.StringIO(json.dumps(_long_turns(40)))
+    fit_out, fit_err, budget_out = io.StringIO(), io.StringIO(), io.StringIO()
 
     # Act
-    fit_code = main(["fit", "--budget", "3000"])
-    fit = capsys.readouterr()
-    budget_code = main(["budget", "--context-tokens", "131072"])
-    budget = capsys.readouterr()
+    fit_code = main(
+        ["fit", "--budget", "3000"], stdin=stdin, stdout=fit_out, stderr=fit_err
+    )
+    budget_code = main(["budget", "--context-tokens", "131072"], stdout=budget_out)
 
     # Assert
     assert (
         fit_code,
-        len(json.loads(fit.out)),
-        fit.err.strip(),
+        len(json.loads(fit_out.getvalue())),
+        fit_err.getvalue().strip(),
         budget_code,
-        budget.out.strip(),
+        budget_out.getvalue().strip(),
     ) == (0, 8, "kept 8 of 40 turns (budget 3000)", 0, str(131072 - 32768))

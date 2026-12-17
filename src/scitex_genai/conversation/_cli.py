@@ -4,7 +4,7 @@
     scitex-genai-conversation fit --context-tokens 131072 < turns.json
     scitex-genai-conversation budget --context-tokens 131072
 
-``turns.json`` is a JSON list of ``{"role", "text"}``. ``fit`` prints the
+``turns.json`` is a JSON list of ``{"role", "text"}``. ``fit`` writes the
 kept turns as JSON and, on stderr, how many were kept of how many.
 """
 
@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from typing import TextIO
 
 from ._budget import history_budget
 from ._history import fit_history
@@ -24,8 +25,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     for name, text in (
-        ("fit", "print the newest turns that fit the budget"),
-        ("budget", "print the history budget in tokens"),
+        ("fit", "write the newest turns that fit the budget"),
+        ("budget", "write the history budget in tokens"),
     ):
         cmd = sub.add_parser(name, help=text)
         cmd.add_argument("--budget", type=int, default=0, help="history tokens")
@@ -35,19 +36,30 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    stdin: TextIO | None = None,
+    stdout: TextIO | None = None,
+    stderr: TextIO | None = None,
+) -> int:
+    """Run the CLI; the streams default to the process's own."""
+    stdin, stdout, stderr = (
+        stdin or sys.stdin,
+        stdout or sys.stdout,
+        stderr or sys.stderr,
+    )
     args = build_parser().parse_args(argv)
     budget = history_budget(
         history_tokens=args.budget, context_tokens=args.context_tokens
     )
     if args.command == "budget":
-        print(budget)
+        stdout.write(f"{budget}\n")
         return 0
-    turns = json.load(sys.stdin)
+    turns = json.load(stdin)
     kept = fit_history(turns, budget)
-    json.dump(kept, sys.stdout, ensure_ascii=False, indent=1)
-    sys.stdout.write("\n")
-    print(f"kept {len(kept)} of {len(turns)} turns (budget {budget})", file=sys.stderr)
+    stdout.write(json.dumps(kept, ensure_ascii=False, indent=1) + "\n")
+    stderr.write(f"kept {len(kept)} of {len(turns)} turns (budget {budget})\n")
     return 0
 
 

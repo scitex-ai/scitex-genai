@@ -1,4 +1,5 @@
 ---
+tags: [scitex-genai, conversation, llm, history, fallback]
 description: Keep a conversation going across a model switch or a fallback, with a per-destination history budget in tokens.
 ---
 
