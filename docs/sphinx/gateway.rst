@@ -90,13 +90,14 @@ file that only the gateway's user can read, and name the file:
        api_key_file: ~/.scitex/genai/qwen-tp2.key
 
 The gateway then sends this key to this engine as ``Authorization: Bearer ...``
-with every forwarded request, model list, cancellation and metrics probe. The
-caller's own ``Authorization`` and ``x-api-key`` headers are not passed on. The
-file is read for each request, so a changed key needs no restart. ``/health`` is
-asked without a key.
+with every request it makes to it: forwarded requests, model lists,
+cancellations, and its own health and metrics probes. The caller's own ``Authorization`` and ``x-api-key`` headers are not passed on. The
+file is read for each request, so a changed key needs no restart.
 
 If the file is missing or does not hold exactly one key, nothing is sent to the
-engine; it counts as unreachable, with the reason ``EngineKeyUnusable``. Without
+engine; it counts as unreachable, with the reason ``EngineKeyUnusable``. A wrong
+key shows as ``http_status_401``, and a caller then gets a 502 with the header
+``x-scitex-upstream-error: engine-refused-gateway-key``, not the engine's 401. Without
 ``api_key_file`` the headers are forwarded as before.
 
 Capacity planning

@@ -81,10 +81,12 @@ from ._errors import (
 )
 from ._health import (
     DEFAULT_HEALTH_PROBE_TIMEOUT_S,
+    ENGINE_KEY_UNUSABLE,
     UpstreamReachability,
     probe_upstream,
     public_upstream_url,
     timed_out_reachability,
+    unusable_key_reachability,
 )
 from ._member_quiesce import (
     InferenceMemberQuiesceState,
@@ -180,8 +182,18 @@ def _headers_for(
         import httpx
 
         # Its name is what the pool reports as the reason (httpx is an optional extra, hence made here).
-        unusable = type("EngineKeyUnusable", (httpx.ConnectError,), {})
+        unusable = type(ENGINE_KEY_UNUSABLE, (httpx.ConnectError,), {})
         raise unusable(f"{upstream.alias}: {exc}") from exc
+
+
+def _refused_key(upstream: "InferenceUpstream", status: int) -> dict[str, str]:
+    """Headers for a reply in which an engine refused the key the GATEWAY sent; empty otherwise.
+
+    Passed on as it is, that 401 would tell the caller that the caller's own key is wrong. It becomes a 502.
+    """
+    if status != 401 or not upstream.api_key_file:
+        return {}
+    return {"x-scitex-upstream-error": "engine-refused-gateway-key"}
 
 
 def parse_upstreams(value: str) -> list[str]:
@@ -2526,13 +2538,28 @@ class InferenceBackend:
     async def _probe_upstreams_fresh(self) -> list[UpstreamReachability]:
         """Run one bounded probe generation and reconcile authoritative success."""
 
-        async def run(url: str) -> UpstreamReachability:
+        async def run(member: InferenceUpstream) -> UpstreamReachability:
             started = time.monotonic()
+            url = member.base_url
+            # The probe asks /v1/models, which an engine with a key answers only to its key; a wrong key shows here
+            # as http_status_401. Without a key file a probe passed in by the caller keeps its form.
+            try:
+                extra = (
+                    {"headers": engine_headers({}, member.api_key_file)}
+                    if member.api_key_file
+                    else {}
+                )
+            except EngineKeyError:
+                return unusable_key_reachability(started, monotonic=time.monotonic)
 
             async def request_observation() -> UpstreamReachability:
                 if self._health_probe is not None:
-                    return await self._health_probe(url, self.health_probe_timeout_s)
-                return await probe_upstream(url, timeout_s=self.health_probe_timeout_s)
+                    return await self._health_probe(
+                        url, self.health_probe_timeout_s, **extra
+                    )
+                return await probe_upstream(
+                    url, timeout_s=self.health_probe_timeout_s, **extra
+                )
 
             try:
                 return await asyncio.wait_for(
@@ -2544,7 +2571,7 @@ class InferenceBackend:
         snapshot = await self.pool.cooldown_snapshot()
         raw_observations = list(
             await asyncio.gather(
-                *(run(upstream.base_url) for upstream in self.pool.upstreams)
+                *(run(upstream) for upstream in self.pool.upstreams)
             )
         )
         await self.pool.reconcile_reachability(snapshot, raw_observations)
@@ -3366,8 +3393,12 @@ class InferenceBackend:
                             )
                         self.continuation_qos.unregister_replay_safe(replay_attempt)
                 handed_to_stream = True
+                refused = _refused_key(upstream, response.status_code)
+                if refused:
+                    feedback_headers |= refused
+                    self._note(f"[relay] <- {upstream.alias} refused the gateway's key")
                 return RelayedResponse(
-                    status_code=response.status_code,
+                    status_code=502 if refused else response.status_code,
                     content_type=response.headers.get(
                         "content-type", "application/json"
                     ),
@@ -3478,15 +3509,17 @@ class InferenceBackend:
                 f"status={response.status_code} bytes={len(content)} "
                 f"total_s={time.monotonic() - started:.3f}"
             )
+            refused = _refused_key(upstream, response.status_code)
             return RelayedResponse(
-                status_code=response.status_code,
+                status_code=502 if refused else response.status_code,
                 content_type=response.headers.get("content-type", "application/json"),
                 body=_buffered_body(content),
                 feedback_headers={
                     "x-scitex-admission-mode": "control-plane-bypass",
                     "x-scitex-cache-residency": CacheResidency.UNKNOWN.value,
                     "x-scitex-session-key": "none",
-                },
+                }
+                | refused,
             )
 
         aliases = ", ".join(upstream.alias for upstream in candidates)

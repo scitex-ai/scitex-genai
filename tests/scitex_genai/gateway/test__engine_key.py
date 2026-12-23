@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from types import SimpleNamespace
 
 import pytest
@@ -73,10 +74,9 @@ def test_a_file_that_does_not_hold_one_key_is_refused(tmp_path, content) -> None
     path = tmp_path / "bad.key"
     path.write_text(content, encoding="utf-8")
     # Act
-    with pytest.raises(EngineKeyError) as caught:
-        read_engine_key(str(path))
     # Assert
-    assert "exactly one key" in str(caught.value)
+    with pytest.raises(EngineKeyError, match="exactly one key"):
+        read_engine_key(str(path))
 
 
 def test_the_error_never_shows_the_content_of_the_file(tmp_path) -> None:
@@ -84,20 +84,21 @@ def test_the_error_never_shows_the_content_of_the_file(tmp_path) -> None:
     path = tmp_path / "bad.key"
     path.write_text("half-a-secret and-more")
     # Act
-    with pytest.raises(EngineKeyError) as caught:
-        read_engine_key(str(path))
+    try:
+        shown = read_engine_key(str(path))
+    except EngineKeyError as exc:
+        shown = str(exc)
     # Assert
-    assert "secret" not in str(caught.value)
+    assert "secret" not in shown
 
 
 def test_a_relative_key_file_is_refused() -> None:
     # Arrange
     value = "keys/engine.key"
     # Act
-    with pytest.raises(ValueError) as caught:
-        check_key_file(value)
     # Assert
-    assert "absolute" in str(caught.value)
+    with pytest.raises(ValueError, match="absolute"):
+        check_key_file(value)
 
 
 def test_a_configured_entry_expands_the_home_folder() -> None:
@@ -215,17 +216,68 @@ async def test_a_missing_key_file_does_not_break_the_metrics_probe(
 
 
 @pytest.mark.asyncio
-async def test_a_missing_key_file_sends_nothing_and_names_the_reason(
+async def test_a_missing_key_file_names_the_reason_to_the_caller(
     upstream_factory, tmp_path
 ) -> None:
     # Arrange
     engine = upstream_factory()
     backend = _backend(("a", engine.url, tmp_path / "missing.key"), wait_for_home_s=0.0)
     # Act
-    with pytest.raises(UpstreamUnreachable) as caught:
+    # Assert
+    with pytest.raises(UpstreamUnreachable, match="EngineKeyUnusable"):
+        await _post(backend)
+
+
+@pytest.mark.asyncio
+async def test_with_a_missing_key_file_nothing_reaches_the_engine(
+    upstream_factory, tmp_path
+) -> None:
+    # Arrange
+    engine = upstream_factory()
+    backend = _backend(("a", engine.url, tmp_path / "missing.key"), wait_for_home_s=0.0)
+    # Act
+    with contextlib.suppress(UpstreamUnreachable):
         await _post(backend)
     # Assert
-    assert (engine.requests, "EngineKeyUnusable" in str(caught.value)) == ([], True)
+    assert engine.requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("engine-key-1", (True, "responded")),
+        ("another-key", (False, "http_status_401")),
+        (None, (False, "EngineKeyUnusable")),
+    ],
+    ids=["right_key", "wrong_key", "no_file"],
+)
+async def test_the_health_probe_shows_whether_the_key_opens_the_engine(
+    upstream_factory, tmp_path, content, expected
+) -> None:
+    # Arrange
+    engine = upstream_factory(required_key="engine-key-1")
+    path = tmp_path / "probe.key"
+    if content is not None:
+        path.write_text(content)
+    backend = _backend(("a", engine.url, path))
+    # Act
+    observed = (await backend.probe_upstreams())[0]
+    # Assert
+    assert (observed.reachable, observed.reason) == expected
+
+
+@pytest.mark.asyncio
+async def test_an_engine_with_a_key_is_unreachable_for_an_entry_without_one(
+    upstream_factory,
+) -> None:
+    # Arrange
+    engine = upstream_factory(required_key="engine-key-1")
+    backend = _backend(("a", engine.url, ""))
+    # Act
+    observed = (await backend.probe_upstreams())[0]
+    # Assert
+    assert (observed.reachable, observed.reason) == (False, "http_status_401")
 
 
 @pytest.mark.asyncio
@@ -243,3 +295,39 @@ async def test_each_engine_gets_only_its_own_key(
     # Assert
     keys = [e.requests[0]["headers"]["authorization"] for e in (first, second)]
     assert keys == ["Bearer engine-key-1", "Bearer engine-key-b"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/v1/messages", "/v1/models"])
+async def test_a_caller_is_not_told_that_its_own_key_is_wrong(
+    upstream_factory, tmp_path, path
+) -> None:
+    # Arrange
+    engine = upstream_factory(required_key="engine-key-1")
+    wrong = tmp_path / "wrong.key"
+    wrong.write_text("another-key")
+    backend = _backend(("a", engine.url, wrong))
+    method, body = ("POST", BODY) if path == "/v1/messages" else ("GET", None)
+    # Act
+    reply = await backend.relay(method, path, body=body, headers=CALLER)
+    # Assert
+    assert (
+        reply.status_code,
+        reply.feedback_headers.get("x-scitex-upstream-error"),
+    ) == (
+        502,
+        "engine-refused-gateway-key",
+    )
+
+
+@pytest.mark.asyncio
+async def test_without_a_key_file_a_401_is_passed_on_as_before(
+    upstream_factory,
+) -> None:
+    # Arrange
+    engine = upstream_factory(status=401)
+    backend = _backend(("a", engine.url, ""))
+    # Act
+    reply = await backend.relay("POST", "/v1/messages", body=BODY, headers=CALLER)
+    # Assert
+    assert reply.status_code == 401
