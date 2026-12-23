@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -69,6 +70,7 @@ async def probe_sglang_metrics(
     timeout_s: float,
     *,
     transport: Any = None,
+    headers: Mapping[str, str] | None = None,
 ) -> SGLangSchedulerObservation:
     """Read at most one MiB from the non-payload SGLang metrics endpoint."""
     try:
@@ -85,7 +87,9 @@ async def probe_sglang_metrics(
             follow_redirects=False,
         ) as client:
             async with client.stream(
-                "GET", f"{base_url.rstrip('/')}{SGLANG_METRICS_PATH}"
+                "GET",
+                f"{base_url.rstrip('/')}{SGLANG_METRICS_PATH}",
+                headers=headers,
             ) as response:
                 response.raise_for_status()
                 chunks: list[bytes] = []

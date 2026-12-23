@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -13,6 +13,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 DEFAULT_HEALTH_PROBE_TIMEOUT_S = 1.0
 LOCAL_INFERENCE_HEALTH_PATH = "/v1/models"
+#: Reason reported for an engine whose key file is missing or does not hold one key.
+ENGINE_KEY_UNUSABLE = "EngineKeyUnusable"
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,7 @@ async def probe_upstream(
     *,
     path: str = LOCAL_INFERENCE_HEALTH_PATH,
     timeout_s: float = DEFAULT_HEALTH_PROBE_TIMEOUT_S,
+    headers: Mapping[str, str] | None = None,
     transport: Any = None,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> UpstreamReachability:
@@ -90,7 +93,9 @@ async def probe_upstream(
             transport=transport,
             follow_redirects=False,
         ) as client:
-            async with client.stream("GET", f"{base_url.rstrip('/')}{path}") as response:
+            async with client.stream(
+                "GET", f"{base_url.rstrip('/')}{path}", headers=headers
+            ) as response:
                 status_code = response.status_code
         latency_ms = round((monotonic() - started) * 1_000, 1)
         reachable = 200 <= status_code < 300
@@ -114,6 +119,18 @@ async def probe_upstream(
     return UpstreamReachability(
         reachable=False,
         reason=reason,
+        latency_ms=round((monotonic() - started) * 1_000, 1),
+        checked_at=_checked_at(),
+    )
+
+
+def unusable_key_reachability(
+    started: float, *, monotonic: Callable[[], float]
+) -> UpstreamReachability:
+    """The result for an engine that was not asked because its key file cannot be used."""
+    return UpstreamReachability(
+        reachable=False,
+        reason=ENGINE_KEY_UNUSABLE,
         latency_ms=round((monotonic() - started) * 1_000, 1),
         checked_at=_checked_at(),
     )

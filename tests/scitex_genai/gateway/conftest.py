@@ -85,6 +85,7 @@ class RecordingUpstream:
         block_before_first_chunk: threading.Event | None = None,
         block_after_first_chunk: threading.Event | None = None,
         engine_generation: str = "0123456789abcdef0123456789abcdef",
+        required_key: str | None = None,
     ) -> None:
         self.status = status
         self.content_type = content_type
@@ -96,6 +97,8 @@ class RecordingUpstream:
         self.block_before_first_chunk = block_before_first_chunk
         self.block_after_first_chunk = block_after_first_chunk
         self.engine_generation = engine_generation
+        #: Like an engine with a key: 401 on every path without ``Authorization: Bearer <key>``.
+        self.required_key = required_key
         self.request_started = threading.Event()
         self.response_headers_sent = threading.Event()
         self.requests: list[dict[str, Any]] = []
@@ -106,6 +109,15 @@ class RecordingUpstream:
 
             def _serve(self) -> None:
                 length = int(self.headers.get("content-length") or 0)
+                if upstream.required_key is not None and (
+                    self.headers.get("authorization")
+                    != f"Bearer {upstream.required_key}"
+                ):
+                    self.rfile.read(length)
+                    self.send_response(401)
+                    self.send_header("content-length", "0")
+                    self.end_headers()
+                    return
                 if self.path == "/metrics":
                     generation = upstream.engine_generation
                     payload = (

@@ -20,6 +20,7 @@ members deliberately have one schema: the structured list below::
         - label: qwen-tp2
           url: http://127.0.0.1:18773
           token_capacity: 1600000
+          api_key_file: ~/.scitex/genai/qwen-tp2.key  # optional: this engine asks for a key
       inference_timeout_s: 1800
 
 A missing file is not an error: the package must run for someone who has no
@@ -39,6 +40,7 @@ from urllib.parse import urlsplit
 from scitex_config import ScitexConfig, get_scitex_dir, load_yaml
 
 from ._admission import CacheAdmissionSettings
+from ._engine_key import check_key_file
 from ._inference import (
     DEFAULT_CAPACITY_PER_UPSTREAM,
     DEFAULT_CONTINUATION_QOS_ENABLED,
@@ -139,6 +141,7 @@ class InferenceUpstreamSettings:
     label: str
     url: str
     token_capacity: int
+    api_key_file: str = ""
 
     @classmethod
     def from_mapping(cls, value: Any) -> "InferenceUpstreamSettings":
@@ -149,7 +152,9 @@ class InferenceUpstreamSettings:
                 "gateway.inference_upstreams entries must be mappings with "
                 "label, url, and token_capacity; migrate bare URLs explicitly"
             )
-        unknown = sorted(set(value) - {"label", "url", "token_capacity"})
+        unknown = sorted(
+            set(value) - {"label", "url", "token_capacity", "api_key_file"}
+        )
         missing = sorted({"label", "url", "token_capacity"} - set(value))
         if unknown or missing:
             details = []
@@ -187,6 +192,7 @@ class InferenceUpstreamSettings:
             raise ValueError("inference upstream token_capacity must be an integer")
         object.__setattr__(self, "label", label)
         object.__setattr__(self, "url", url)
+        object.__setattr__(self, "api_key_file", check_key_file(self.api_key_file))
         object.__setattr__(
             self,
             "token_capacity",

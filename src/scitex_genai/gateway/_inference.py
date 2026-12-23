@@ -70,6 +70,7 @@ from ._admission import (
     CacheResidency,
     classify_cache_prediction,
 )
+from ._engine_key import EngineKeyError, engine_headers
 from ._errors import (
     HomeMemberReloading,
     InferenceAdmissionError,
@@ -80,10 +81,12 @@ from ._errors import (
 )
 from ._health import (
     DEFAULT_HEALTH_PROBE_TIMEOUT_S,
+    ENGINE_KEY_UNUSABLE,
     UpstreamReachability,
     probe_upstream,
     public_upstream_url,
     timed_out_reachability,
+    unusable_key_reachability,
 )
 from ._member_quiesce import (
     InferenceMemberQuiesceState,
@@ -164,6 +167,33 @@ _REQUEST_PREFIX_BYTES = 16_384
 # checkpoints bracket it finely; the coarse ones are kept so the two passes
 # stay comparable.
 _CHECKPOINTS = (1024, 1280, 1536, 1792, 2048, 2560, 3072, 3584, 4096, 16384)
+
+
+def _headers_for(
+    upstream: "InferenceUpstream", headers: Mapping[str, str]
+) -> dict[str, str]:
+    """The headers this engine gets: with its own key, if it has one, instead of the caller's.
+
+    An unusable key file counts as an engine that cannot be reached, so the pool's usual handling applies.
+    """
+    try:
+        return engine_headers(headers, upstream.api_key_file)
+    except EngineKeyError as exc:
+        import httpx
+
+        # Its name is what the pool reports as the reason (httpx is an optional extra, hence made here).
+        unusable = type(ENGINE_KEY_UNUSABLE, (httpx.ConnectError,), {})
+        raise unusable(f"{upstream.alias}: {exc}") from exc
+
+
+def _refused_key(upstream: "InferenceUpstream", status: int) -> dict[str, str]:
+    """Headers for a reply in which an engine refused the key the GATEWAY sent; empty otherwise.
+
+    Passed on as it is, that 401 would tell the caller that the caller's own key is wrong. It becomes a 502.
+    """
+    if status != 401 or not upstream.api_key_file:
+        return {}
+    return {"x-scitex-upstream-error": "engine-refused-gateway-key"}
 
 
 def parse_upstreams(value: str) -> list[str]:
@@ -807,6 +837,8 @@ class InferenceUpstream:
     reachable: bool | None = None
     unreachable_reason: str = "unobserved"
     reachability_generation: int = 0
+    #: Where this engine's own key is; "" means it asks for none.
+    api_key_file: str = ""
 
     @property
     def base_url(self) -> str:
@@ -1078,6 +1110,7 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
                     alias=spec.label,
                     url=spec.url,
                     token_capacity=spec.token_capacity,
+                    api_key_file=getattr(spec, "api_key_file", ""),
                 )
                 for spec in specs
             ],
@@ -2318,9 +2351,20 @@ class InferenceBackend:
                 member = self.pool._by_alias(upstream)
                 if member is None:
                     raise ValueError("scheduler probe names an unknown upstream")
-                task = asyncio.create_task(
-                    probe(member.base_url, self.health_probe_timeout_s)
-                )
+
+                async def observe() -> SGLangSchedulerObservation:
+                    # Read the key inside the task: an unusable key file is then a failed observation, nothing more.
+                    # Only for an engine with a key file: a probe passed in by the caller keeps its form.
+                    extra = (
+                        {"headers": _headers_for(member, {})}
+                        if member.api_key_file
+                        else {}
+                    )
+                    return await probe(
+                        member.base_url, self.health_probe_timeout_s, **extra
+                    )
+
+                task = asyncio.create_task(observe())
                 self._scheduler_probe_tasks[upstream] = task
         try:
             observation = await asyncio.shield(task)
@@ -2494,13 +2538,28 @@ class InferenceBackend:
     async def _probe_upstreams_fresh(self) -> list[UpstreamReachability]:
         """Run one bounded probe generation and reconcile authoritative success."""
 
-        async def run(url: str) -> UpstreamReachability:
+        async def run(member: InferenceUpstream) -> UpstreamReachability:
             started = time.monotonic()
+            url = member.base_url
+            # The probe asks /v1/models, which an engine with a key answers only to its key; a wrong key shows here
+            # as http_status_401. Without a key file a probe passed in by the caller keeps its form.
+            try:
+                extra = (
+                    {"headers": engine_headers({}, member.api_key_file)}
+                    if member.api_key_file
+                    else {}
+                )
+            except EngineKeyError:
+                return unusable_key_reachability(started, monotonic=time.monotonic)
 
             async def request_observation() -> UpstreamReachability:
                 if self._health_probe is not None:
-                    return await self._health_probe(url, self.health_probe_timeout_s)
-                return await probe_upstream(url, timeout_s=self.health_probe_timeout_s)
+                    return await self._health_probe(
+                        url, self.health_probe_timeout_s, **extra
+                    )
+                return await probe_upstream(
+                    url, timeout_s=self.health_probe_timeout_s, **extra
+                )
 
             try:
                 return await asyncio.wait_for(
@@ -2512,7 +2571,7 @@ class InferenceBackend:
         snapshot = await self.pool.cooldown_snapshot()
         raw_observations = list(
             await asyncio.gather(
-                *(run(upstream.base_url) for upstream in self.pool.upstreams)
+                *(run(upstream) for upstream in self.pool.upstreams)
             )
         )
         await self.pool.reconcile_reachability(snapshot, raw_observations)
@@ -3001,7 +3060,7 @@ class InferenceBackend:
                         method,
                         upstream.base_url + (upstream_path or path),
                         content=dispatch_body,
-                        headers=forwarded,
+                        headers=_headers_for(upstream, forwarded),
                     )
                     # The reachability watcher requires the transport send to
                     # be an independently cancellable waiter regardless of
@@ -3334,8 +3393,12 @@ class InferenceBackend:
                             )
                         self.continuation_qos.unregister_replay_safe(replay_attempt)
                 handed_to_stream = True
+                refused = _refused_key(upstream, response.status_code)
+                if refused:
+                    feedback_headers |= refused
+                    self._note(f"[relay] <- {upstream.alias} refused the gateway's key")
                 return RelayedResponse(
-                    status_code=response.status_code,
+                    status_code=502 if refused else response.status_code,
                     content_type=response.headers.get(
                         "content-type", "application/json"
                     ),
@@ -3429,7 +3492,7 @@ class InferenceBackend:
                             method,
                             upstream.base_url + (upstream_path or path),
                             content=body,
-                            headers=forwarded,
+                            headers=_headers_for(upstream, forwarded),
                         )
                         content = await response.aread()
             except (TimeoutError, httpx.TransportError) as exc:
@@ -3446,15 +3509,17 @@ class InferenceBackend:
                 f"status={response.status_code} bytes={len(content)} "
                 f"total_s={time.monotonic() - started:.3f}"
             )
+            refused = _refused_key(upstream, response.status_code)
             return RelayedResponse(
-                status_code=response.status_code,
+                status_code=502 if refused else response.status_code,
                 content_type=response.headers.get("content-type", "application/json"),
                 body=_buffered_body(content),
                 feedback_headers={
                     "x-scitex-admission-mode": "control-plane-bypass",
                     "x-scitex-cache-residency": CacheResidency.UNKNOWN.value,
                     "x-scitex-session-key": "none",
-                },
+                }
+                | refused,
             )
 
         aliases = ", ".join(upstream.alias for upstream in candidates)
@@ -3567,7 +3632,7 @@ class InferenceBackend:
                 response = await client.post(
                     upstream.base_url + "/abort_request",
                     json={"rid": request_id},
-                    headers=headers,
+                    headers=_headers_for(upstream, headers),
                 )
             if 200 <= response.status_code < 300:
                 return True

@@ -75,11 +75,37 @@ Direct values take precedence over the configuration file, then
 ``HOIST_TIMEOUT_S``, then ``SCITEX_GATEWAY_INFERENCE_TIMEOUT_S``, then the
 600-second default.
 
+Engines that ask for a key
+--------------------------
+
+An engine may ask for a key of its own. Put that key, and nothing else, into a
+file that only the gateway's user can read, and name the file:
+
+.. code-block:: yaml
+
+   inference_upstreams:
+     - label: qwen-tp2
+       url: http://127.0.0.1:18773
+       token_capacity: 1600000
+       api_key_file: ~/.scitex/genai/qwen-tp2.key
+
+The gateway then sends this key to this engine as ``Authorization: Bearer ...``
+with every request it makes to it: forwarded requests, model lists,
+cancellations, and its own health and metrics probes. The caller's own ``Authorization`` and ``x-api-key`` headers are not passed on. The
+file is read for each request, so a changed key needs no restart.
+
+If the file is missing or does not hold exactly one key, nothing is sent to the
+engine; it counts as unreachable, with the reason ``EngineKeyUnusable``. A wrong
+key shows as ``http_status_401``, and a caller then gets a 502 with the header
+``x-scitex-upstream-error: engine-refused-gateway-key``, not the engine's 401. Without
+``api_key_file`` the headers are forwarded as before.
+
 Capacity planning
 -----------------
 
-Each local upstream is a mapping with exactly ``label``, ``url``, and
-``token_capacity``. Labels and URLs must be unique, and token capacity must be
+Each local upstream is a mapping with ``label``, ``url``, and
+``token_capacity``, and optionally ``api_key_file`` (see `Engines that ask for
+a key`_). Labels and URLs must be unique, and token capacity must be
 a positive integer measured for that engine topology. Bare URL lists and comma
 strings are rejected: a uniform global token limit cannot safely describe a
 mixed TP=1/TP=2 pool.
