@@ -66,6 +66,59 @@ checked engine runs: it closes when the engine exits and opens again after the
 next check. On the engine's own machine, other users can reach the port during
 the seconds between the start of the engine and the end of the check.
 
+## An engine is announced only after it has answered
+
+`/health` says that the engine's process is up. It does not say that a reply has
+text in it, or that a tool call arrives as a tool call. So after the check of the
+key, and before the tunnel opens and the log says READY, the launcher tests the
+engine with made-up requests:
+
+| Check | The engine fails when |
+| --- | --- |
+| `chat` | the reply to a simple question is empty (for example because reasoning used up the whole reply) or wrong |
+| `tool_call` | a question that needs a tool gives no valid tool call, or gives it as text; or the final answer does not use the tool's result, a number made up for this run |
+| `concurrency` | one of several chats sent at once is not answered |
+
+A failed check is run a second time, at once, because a model may give one
+unlucky answer. If it then passes, the engine is announced, and the log says
+`tool_call passed at the second try; first: <reason>`; an engine that needs this
+often deserves a look. There is no second try after a request that ran out of
+time, a connection that could not be made, or an HTTP 4xx.
+
+Every request has a time limit, counted from its sending to the end of its answer.
+Time in the engine's own queue counts too: with `SELFTEST_CONCURRENCY` above
+`MAX_NUM_SEQS` some requests wait for others, so the limit must leave room for
+that. When the chat fails, the other two checks are not run.
+
+An engine that fails is not announced: the launcher stops the engine, the sidecar
+and the tunnel, writes the reason to the engine's log, and ends with exit code 1.
+The test runs after every start of the engine, restarts included.
+
+The conf of an engine can change the test:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `SELFTEST` | `1` | `0`: announce the engine without a test |
+| `SELFTEST_CONCURRENCY` | `4` | chats at once, 1 to 64 |
+| `SELFTEST_TOOLS` | `1` | `0`: this engine does not call tools. The result says "not tested", never "passed" |
+| `SELFTEST_TIMEOUT_S` | `600` | limit for one request, in seconds |
+
+A reply may use up to 4096 tokens in a chat and 2048 in a tool call, but not more
+than half of `MAX_MODEL_LEN`.
+
+The same test runs by hand against any OpenAI-compatible server:
+
+```bash
+scitex-genai-serve selftest --base http://127.0.0.1:8768/v1 --model my-model \
+  --key-file ~/.scitex/genai/my-model.key --out selftest.json
+```
+
+It exits with 0 when all checks passed, 1 when one failed and 2 for a wrong call;
+`--no-tools` leaves out the tool check. The report holds the start of each reply
+and never the key. On a machine without this package, copy the one file
+`src/scitex_genai/serve/selftest/engine_selftest.py` there and run it with
+`python3` and the same options. It connects directly: proxy settings are not used.
+
 ## The sidecar follows the same rules
 
 The LiteLLM sidecar passes requests on with the engine's key, so it has a key of

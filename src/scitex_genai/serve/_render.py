@@ -93,6 +93,8 @@ class Launch:
     #: The sidecar: the file with its key, and where this machine reaches it.
     litellm_key_file: Path | None = None
     litellm_url: str = ""
+    #: What ``_run`` hands to ``run_selftest`` besides address and key; None: no self-test.
+    selftest: dict[str, object] | None = None
 
     @property
     def vllm_argv(self) -> tuple[str, ...]:
@@ -467,6 +469,11 @@ def render(
         api_key_file=conf.api_key_file,
         litellm_key_file=settings.litellm_master_key_file,
         litellm_url=litellm_url(settings, conf),
+        selftest=(
+            {"model": conf.served_name, **conf.selftest.options(conf.max_model_len)}
+            if conf.selftest.enabled
+            else None
+        ),
         engine_config_path=(
             engine_config_path(settings, conf) if conf.engine == "sglang" else None
         ),

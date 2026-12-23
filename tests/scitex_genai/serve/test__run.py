@@ -1,7 +1,7 @@
 """The runner drives the script's three loops -- proven with process doubles on real dirs.
 
-No mocks (PA-306): ``popen``, ``sleep``, ``clock``, ``http_get`` and ``log``
-are the runner's own parameters; the doubles below record what they were
+No mocks (PA-306): ``popen``, ``sleep``, ``clock``, ``http_get``, ``selftest``
+and ``log`` are the runner's own parameters; the doubles below record what they were
 asked and answer deterministically. Every path is under ``tmp_path``.
 """
 
@@ -99,6 +99,16 @@ class _Lifetimes:
         self.order.append("check")
         return _asks_for_its_key(method, url, key)
 
+    def selftest(self, *args, **options) -> dict:
+        self.order.append("self-test")
+        return _answers_well(*args, **options)
+
+
+def _answers_well(base: str, key: str, **options) -> dict:
+    """The report of an engine that passes; the real test runs in ``test__run_selftest``."""
+    passed = {"ok": True, "status": "passed"}
+    return {"ok": True, "chat": passed, "tool_call": passed, "concurrency": passed}
+
 
 def _asks_for_its_key(method: str, url: str, key: str | None) -> int:
     """An engine as it should be: closed without the key, open with it."""
@@ -112,7 +122,7 @@ def _key_file(tmp_path: Path, name: str = "engine.key", key: str = KEY) -> Path:
     return path
 
 
-def _launch(tmp_path: Path):
+def _launch(tmp_path: Path, **conf_fields):
     settings = ServeSettings(
         base=tmp_path / "base",
         logs=tmp_path / "logs",
@@ -132,6 +142,7 @@ def _launch(tmp_path: Path):
         litellm_port=4003,
         tunnel_port=18773,
         max_model_len=1024,
+        **conf_fields,
     )
     return render(
         settings, conf, {"PATH": "/usr/bin", "HOME": str(tmp_path / "realhome")}
@@ -171,6 +182,7 @@ def _runner(
     health_after: int = 1,
     stop_after_starts: int = 1,
     http_status=_asks_for_its_key,
+    selftest=_answers_well,
 ):
     lines: list[str] = []
     probes = {"n": 0}
@@ -188,6 +200,7 @@ def _runner(
         clock=lambda: float(probes["n"]),
         http_get=http_get,
         http_status=http_status,
+        selftest=selftest,
         log=lines.append,
         idle_limit_s=3,
         poll_s=1,
@@ -322,11 +335,15 @@ def test_the_tunnel_is_closed_when_the_engine_exits(tmp_path: Path):
     assert [tunnel.end.is_set() for tunnel in spawner.tunnels] == [True]
 
 
-def test_after_a_restart_the_check_comes_before_the_tunnel_again(tmp_path: Path):
+def test_after_a_restart_both_checks_come_before_the_tunnel_again(tmp_path: Path):
     # Arrange
     spawner = _Lifetimes()
     runner, _ = _runner(
-        tmp_path, spawner, stop_after_starts=99, http_status=spawner.check
+        tmp_path,
+        spawner,
+        stop_after_starts=99,
+        http_status=spawner.check,
+        selftest=spawner.selftest,
     )
 
     # Act
@@ -336,7 +353,7 @@ def test_after_a_restart_the_check_comes_before_the_tunnel_again(tmp_path: Path)
 
     # Assert
     steps = [step for step, _ in itertools.groupby(spawner.order)]
-    assert steps == ["engine", "check", "tunnel"] * 2
+    assert steps == ["engine", "check", "self-test", "tunnel"] * 2
 
 
 def test_a_ready_engine_is_announced(tmp_path: Path):

@@ -27,6 +27,7 @@ knows which names to hand to the child process.
     TP=1  GPU_MEM_UTIL=0.92  MAX_NUM_SEQS=8            # defaults
     EXTRA_VLLM_ARGS="--enable-prefix-caching ..."      # shell-split
     ALLOW_CONTENT_IN_LOG=1               # only to accept settings that log users' text
+    SELFTEST=1  SELFTEST_TOOLS=1         # defaults; see ``_selftest_conf``
 
 Nothing here names a model, a site or a host.
 """
@@ -47,6 +48,7 @@ from scitex_config import get_scitex_dir, parse_src_file
 from .._key_file import check_key_file
 from ._engine_key import SETTING, missing_key_file, refuse_own_settings
 from ._log_content import refuse_content_in_log
+from ._selftest_conf import SELFTEST_SETTINGS, SelftestConf, selftest_conf
 
 REQUIRED = (
     "MODEL_PATH",
@@ -75,6 +77,7 @@ KNOWN = REQUIRED + (
     "SGLANG_IMAGE_SHA256",
     "MODEL_MANIFEST_FILES",
     "MODEL_MANIFEST_SHA256",
+    *SELFTEST_SETTINGS,
 )
 CONF_SUFFIX = ".conf"
 _REF = re.compile(
@@ -254,6 +257,7 @@ class EngineConf:
     #: The file with the key every request needs; ``render`` refuses an engine without one.
     api_key_file: Path | None = None
     allow_content_in_log: bool = False
+    selftest: SelftestConf = SelftestConf()
 
     def __post_init__(self) -> None:
         if not self.key or "/" in self.key or self.key.startswith("."):
@@ -483,6 +487,7 @@ def parse_engine_conf(
         allow_content_in_log=_boolean(
             "ALLOW_CONTENT_IN_LOG", values.get("ALLOW_CONTENT_IN_LOG")
         ),
+        selftest=selftest_conf(values),
     )
 
 

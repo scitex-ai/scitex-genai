@@ -10,6 +10,11 @@ and, from the FLEET side, the allocation that runs N of those steps::
         --host spartan --gpus 2 --partition gpu-h100 --time 7-00:00:00
     scitex-genai-serve launch ... --dry-run        # print the hold body only
 
+and, against any running server, the self-test an engine must pass before it is announced::
+
+    scitex-genai-serve selftest --base http://127.0.0.1:8768/v1 --model my-model \\
+        --key-file ~/.scitex/genai/my-model.key --out selftest.json
+
 ``launch`` books a PERSISTENT scitex-hpc lease whose body is one supervised
 step per key (see ``_launch``); the lease owns the walltime resubmit.
 
@@ -36,7 +41,9 @@ from ._guarded import EngineOpenError
 from ._launch import book_serve_lease, render_hold_body
 from ._render import Launch, render
 from ._run import EngineRunner
+from ._selftest_conf import EngineSelftestError
 from ._settings import load_serve_settings
+from .selftest import engine_selftest
 
 log = slogging.getLogger(__name__)
 
@@ -69,6 +76,12 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _describe_selftest(launch: Launch) -> str:
+    if launch.selftest is None:
+        return "off"
+    return " ".join(f"{name}={value}" for name, value in launch.selftest.items())
+
+
 def describe(launch: Launch) -> str:
     """The launch as the shell lines it amounts to -- what --dry-run prints."""
     return "\n".join(
@@ -81,12 +94,14 @@ def describe(launch: Launch) -> str:
             f"tunnel:  {shlex.join(launch.tunnel_argv)}",
             f"key:     {launch.api_key_file}",
             f"sidecar: {launch.litellm_url}, key {launch.litellm_key_file}",
+            f"selftest: {_describe_selftest(launch)}",
             f"logs:    {launch.engine_log} {launch.litellm_log} {launch.tunnel_log}",
         ]
     )
 
 
 LAUNCH = "launch"
+SELFTEST = "selftest"
 
 
 def build_launch_parser() -> argparse.ArgumentParser:
@@ -172,6 +187,8 @@ def main(argv: list[str] | None = None) -> int:
         argv = sys.argv[1:]
     if argv and argv[0] == LAUNCH:
         return _launch_main(argv[1:])
+    if argv and argv[0] == SELFTEST:
+        return engine_selftest.main(argv[1:], prog="scitex-genai-serve selftest")
     args = build_parser().parse_args(argv)
     if args.list:
         for key in list_engines(args.models_dir):
@@ -209,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
         log.info(f"scitex-genai-serve: canary incarnation -> {destination}")
     try:
         EngineRunner(launch).run_forever()
-    except (EngineOpenError, KeyFileError) as exc:
+    except (EngineOpenError, EngineSelftestError, KeyFileError) as exc:
         log.error(f"scitex-genai-serve: {exc}")
         return 1
     return 0

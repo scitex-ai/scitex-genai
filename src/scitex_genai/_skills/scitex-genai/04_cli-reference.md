@@ -1,7 +1,7 @@
 ---
 description: |
   [TOPIC] CLI Reference
-  [DETAILS] List/show named endpoints with scitex-genai-endpoints; start the authenticated Anthropic-compatible Codex subscription gateway with scitex-genai-gateway or python -m scitex_genai.
+  [DETAILS] List/show named endpoints with scitex-genai-endpoints; test a running model server with scitex-genai-serve selftest; start the authenticated Anthropic-compatible Codex subscription gateway with scitex-genai-gateway or python -m scitex_genai.
 tags: [scitex-genai-cli-reference]
 ---
 
@@ -19,6 +19,20 @@ Lists the named OpenAI-compatible endpoints from `endpoints:` in
 (project wins per name). Shows where each key is read from, never the key.
 An unknown name exits 2 with the configured names. See
 [12_endpoints.md](12_endpoints.md).
+
+## Self-test of a model server
+
+```bash
+scitex-genai-serve selftest --base http://127.0.0.1:8768/v1 --model NAME \
+  --key-file PATH --out selftest.json [--concurrency 4] [--no-tools] [--timeout 600]
+```
+
+One chat, one tool call with its round trip, and N chats at once, against any
+OpenAI-compatible server. A failed check gets one second try, which the result
+shows. Exit code 0: all passed; 1: one failed; 2: wrong call.
+`scitex-genai-serve <key>` runs the same test before it announces an engine; the
+engine's conf sets it up with `SELFTEST`, `SELFTEST_CONCURRENCY`, `SELFTEST_TOOLS`
+and `SELFTEST_TIMEOUT_S`.
 
 ## Gateway
 
