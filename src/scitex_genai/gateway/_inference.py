@@ -88,6 +88,7 @@ from ._health import (
     timed_out_reachability,
     unusable_key_reachability,
 )
+from ._http_clients import HttpClients
 from ._member_quiesce import (
     InferenceMemberQuiesceState,
     InferenceMemberQuiesceTimeout,
@@ -2283,6 +2284,7 @@ class InferenceBackend:
             "reason": "no-authoritative-engine-generation-or-metrics-contract",
         }
         self._cleanup_reapers: set[asyncio.Task[None]] = set()
+        self.http = HttpClients()
 
     def observe_backend_scheduler(
         self,
@@ -2360,12 +2362,22 @@ class InferenceBackend:
                         if member.api_key_file
                         else {}
                     )
+                    if self._scheduler_probe is None:
+                        extra["client"] = self.http.client_for(member.base_url)
                     return await probe(
                         member.base_url, self.health_probe_timeout_s, **extra
                     )
 
+                def settled(done: asyncio.Task[SGLangSchedulerObservation]) -> None:
+                    # Everybody who asked may be gone by now: nobody else would look at an error, and the next
+                    # one to ask needs a new observation.
+                    self._scheduler_probe_tasks.pop(upstream, None)
+                    if not done.cancelled():
+                        done.exception()
+
                 task = asyncio.create_task(observe())
                 self._scheduler_probe_tasks[upstream] = task
+                task.add_done_callback(settled)
         try:
             observation = await asyncio.shield(task)
         except Exception as exc:  # metrics absence is fail-closed, never a relay outage
@@ -2380,10 +2392,6 @@ class InferenceBackend:
                 queued=observation.queued,
                 token_usage=observation.token_usage,
             )
-        finally:
-            async with self._scheduler_probe_lock:
-                if self._scheduler_probe_tasks.get(upstream) is task and task.done():
-                    self._scheduler_probe_tasks.pop(upstream, None)
 
     async def observability_snapshot(self) -> dict[str, Any]:
         """Return the stable operator-facing status document."""
@@ -2558,7 +2566,10 @@ class InferenceBackend:
                         url, self.health_probe_timeout_s, **extra
                     )
                 return await probe_upstream(
-                    url, timeout_s=self.health_probe_timeout_s, **extra
+                    url,
+                    timeout_s=self.health_probe_timeout_s,
+                    client=self.http.client_for(url),
+                    **extra,
                 )
 
             try:
@@ -2962,7 +2973,7 @@ class InferenceBackend:
                 dispatch_body, rid_confirmed = inject_request_id(
                     body, dispatch_request_id
                 )
-                client = httpx.AsyncClient(timeout=self.timeout_s)
+                client = self.http.exchange(upstream.base_url, self.timeout_s)
                 slot_owned = True
 
                 async def release_slot() -> None:
@@ -3485,16 +3496,15 @@ class InferenceBackend:
             started = time.monotonic()
             try:
                 async with asyncio.timeout_at(deadline):
-                    async with httpx.AsyncClient(
-                        timeout=self.metadata_timeout_s
-                    ) as client:
-                        response = await client.request(
-                            method,
-                            upstream.base_url + (upstream_path or path),
-                            content=body,
-                            headers=_headers_for(upstream, forwarded),
-                        )
-                        content = await response.aread()
+                    client = self.http.client_for(upstream.base_url)
+                    response = await client.request(
+                        method,
+                        upstream.base_url + (upstream_path or path),
+                        content=body,
+                        headers=_headers_for(upstream, forwarded),
+                        timeout=self.metadata_timeout_s,
+                    )
+                    content = await response.aread()
             except (TimeoutError, httpx.TransportError) as exc:
                 failures.append(f"{upstream.alias} ({type(exc).__name__})")
                 self._note(
@@ -3628,12 +3638,12 @@ class InferenceBackend:
             )
             return False
         try:
-            async with httpx.AsyncClient(timeout=min(self.timeout_s, 5.0)) as client:
-                response = await client.post(
-                    upstream.base_url + "/abort_request",
-                    json={"rid": request_id},
-                    headers=_headers_for(upstream, headers),
-                )
+            response = await self.http.client_for(upstream.base_url).post(
+                upstream.base_url + "/abort_request",
+                json={"rid": request_id},
+                headers=_headers_for(upstream, headers),
+                timeout=min(self.timeout_s, 5.0),
+            )
             if 200 <= response.status_code < 300:
                 return True
             detail = f"HTTP {response.status_code}"
@@ -3904,6 +3914,14 @@ class InferenceBackend:
             )
         await response.aclose()
         await client.aclose()
+
+    async def open_http(self) -> None:
+        """Make the HTTP clients ready, so that the first request does not wait for them."""
+        await self.http.open(member.base_url for member in self.pool.upstreams)
+
+    async def close_http(self) -> None:
+        """Close the HTTP clients; after :meth:`close`, when the last admitted request has ended."""
+        await self.http.close()
 
     async def close(self) -> None:
         """Stop admission and wake requests waiting for capacity."""
