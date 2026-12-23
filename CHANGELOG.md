@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Gateway: an entry of `gateway.inference_upstreams` can name an `api_key_file`.
+  The gateway sends that key to that engine instead of the caller's credentials,
+  also when it asks for the model list or the metrics and when it cancels a request. The file
+  is read for each request. Entries without it behave as before.
+
 ## [0.2.4] - 2026-12-17
 
 0.2.2 and 0.2.3 were prepared but never published to PyPI; 0.2.4 is the

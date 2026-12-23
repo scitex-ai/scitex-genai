@@ -70,6 +70,7 @@ from ._admission import (
     CacheResidency,
     classify_cache_prediction,
 )
+from ._engine_key import EngineKeyError, engine_headers
 from ._errors import (
     HomeMemberReloading,
     InferenceAdmissionError,
@@ -164,6 +165,23 @@ _REQUEST_PREFIX_BYTES = 16_384
 # checkpoints bracket it finely; the coarse ones are kept so the two passes
 # stay comparable.
 _CHECKPOINTS = (1024, 1280, 1536, 1792, 2048, 2560, 3072, 3584, 4096, 16384)
+
+
+def _headers_for(
+    upstream: "InferenceUpstream", headers: Mapping[str, str]
+) -> dict[str, str]:
+    """The headers this engine gets: with its own key, if it has one, instead of the caller's.
+
+    An unusable key file counts as an engine that cannot be reached, so the pool's usual handling applies.
+    """
+    try:
+        return engine_headers(headers, upstream.api_key_file)
+    except EngineKeyError as exc:
+        import httpx
+
+        # Its name is what the pool reports as the reason (httpx is an optional extra, hence made here).
+        unusable = type("EngineKeyUnusable", (httpx.ConnectError,), {})
+        raise unusable(f"{upstream.alias}: {exc}") from exc
 
 
 def parse_upstreams(value: str) -> list[str]:
@@ -807,6 +825,8 @@ class InferenceUpstream:
     reachable: bool | None = None
     unreachable_reason: str = "unobserved"
     reachability_generation: int = 0
+    #: Where this engine's own key is; "" means it asks for none.
+    api_key_file: str = ""
 
     @property
     def base_url(self) -> str:
@@ -1078,6 +1098,7 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
                     alias=spec.label,
                     url=spec.url,
                     token_capacity=spec.token_capacity,
+                    api_key_file=getattr(spec, "api_key_file", ""),
                 )
                 for spec in specs
             ],
@@ -2318,9 +2339,20 @@ class InferenceBackend:
                 member = self.pool._by_alias(upstream)
                 if member is None:
                     raise ValueError("scheduler probe names an unknown upstream")
-                task = asyncio.create_task(
-                    probe(member.base_url, self.health_probe_timeout_s)
-                )
+
+                async def observe() -> SGLangSchedulerObservation:
+                    # Read the key inside the task: an unusable key file is then a failed observation, nothing more.
+                    # Only for an engine with a key file: a probe passed in by the caller keeps its form.
+                    extra = (
+                        {"headers": _headers_for(member, {})}
+                        if member.api_key_file
+                        else {}
+                    )
+                    return await probe(
+                        member.base_url, self.health_probe_timeout_s, **extra
+                    )
+
+                task = asyncio.create_task(observe())
                 self._scheduler_probe_tasks[upstream] = task
         try:
             observation = await asyncio.shield(task)
@@ -3001,7 +3033,7 @@ class InferenceBackend:
                         method,
                         upstream.base_url + (upstream_path or path),
                         content=dispatch_body,
-                        headers=forwarded,
+                        headers=_headers_for(upstream, forwarded),
                     )
                     # The reachability watcher requires the transport send to
                     # be an independently cancellable waiter regardless of
@@ -3429,7 +3461,7 @@ class InferenceBackend:
                             method,
                             upstream.base_url + (upstream_path or path),
                             content=body,
-                            headers=forwarded,
+                            headers=_headers_for(upstream, forwarded),
                         )
                         content = await response.aread()
             except (TimeoutError, httpx.TransportError) as exc:
@@ -3567,7 +3599,7 @@ class InferenceBackend:
                 response = await client.post(
                     upstream.base_url + "/abort_request",
                     json={"rid": request_id},
-                    headers=headers,
+                    headers=_headers_for(upstream, headers),
                 )
             if 200 <= response.status_code < 300:
                 return True
