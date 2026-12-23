@@ -12,9 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scitex_genai.serve` announces an engine only after it has answered correctly. Until
   now an engine whose `/health` answered got its tunnel, also when its replies were
   empty or its tool calls came back as text. Now a self-test runs first: a chat, a tool
-  call with its round trip, and 4 chats at once. An engine that fails is stopped, the
-  reason stands in its log, and `scitex-genai-serve` ends with exit code 1. What to do
-  before the next start of an engine:
+  call with its round trip, and 4 chats at once. A check that fails is tried once more,
+  and the log says so. An engine that fails is stopped, the reason stands in its log,
+  and `scitex-genai-serve` ends with exit code 1. What to do before the next start of
+  an engine:
   - an engine that is not meant to call tools (for example vLLM without a
     `--tool-call-parser`): add `SELFTEST_TOOLS=0` to its conf. The log then says that
     tools were not tested;

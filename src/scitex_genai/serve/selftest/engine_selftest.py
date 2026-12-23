@@ -9,6 +9,10 @@ arrives as a tool call, or that requests in parallel survive. Three checks do, w
   for this run, goes back, and the final answer must use it.
 - concurrency: N chats at once; every one must be answered.
 
+A model may give one unlucky answer, so a failed check is run a second time, at once. Passed then is passed, but the
+result says so and keeps the first reason. There is no second try where luck plays no part: after a request that
+ran out of time, a connection that could not be made, or an HTTP 4xx.
+
 Exit code 0 only if every check that was asked for passed, 1 if one failed, 2 for a wrong call. With --no-tools the
 tool check is reported as "not tested", never as passed. The same holds for the checks left out after a failed chat.
 
@@ -39,6 +43,9 @@ PASSED = "passed"
 FAILED = "failed"
 NOT_TESTED = "not tested"
 CHECKS = ("chat", "tool_call", "concurrency")
+#: How often a check may run until it passes, and what the tries are called.
+TRIES = 2
+NTH = ("first", "second", "third")
 
 CONCURRENCY = 4
 MAX_CONCURRENCY = 64
@@ -70,6 +77,10 @@ WEATHER_TOOL = {
 
 class SelftestError(Exception):
     """The server did not do what was asked; the message says what, and never holds the key."""
+
+    def __init__(self, message: str, *, try_again: bool = True) -> None:
+        super().__init__(message)
+        self.try_again = try_again
 
 
 class Endpoint:
@@ -126,7 +137,10 @@ class Endpoint:
                 raise self._too_late() from None
             # Only the kind of error: its text may hold what the server or the request said.
             kind_of_error = getattr(exc, "strerror", None) or type(exc).__name__
-            raise SelftestError(f"no usable answer: {kind_of_error}") from None
+            raise SelftestError(
+                f"no usable answer: {kind_of_error}",
+                try_again=timer is not None,  # None: there was no connection at all
+            ) from None
         finally:
             if timer is not None:
                 timer.cancel()
@@ -138,7 +152,9 @@ class Endpoint:
         return response.status, self._without_key(raw.decode("utf-8", "replace"))
 
     def _too_late(self) -> SelftestError:
-        return SelftestError(f"no complete answer within {self.timeout_s:g} s")
+        return SelftestError(
+            f"no complete answer within {self.timeout_s:g} s", try_again=False
+        )
 
     def chat(self, **request) -> dict:
         """The first choice of one completion, reduced to what the checks need."""
@@ -147,7 +163,10 @@ class Endpoint:
         status, text = self._exchange(body)
         if status != 200:
             said = " ".join(text.split())[:300]
-            raise SelftestError(f"HTTP {status}: {said or 'no text'}")
+            raise SelftestError(
+                f"HTTP {status}: {said or 'no text'}",
+                try_again=not 400 <= status < 500,
+            )
         try:
             answer = json.loads(text)
             choice = answer["choices"][0]
@@ -177,17 +196,28 @@ def _cut(sock: socket.socket, late: threading.Event) -> None:
         pass  # already closed
 
 
-def _verdict(reason: str, facts: dict) -> dict:
-    """``reason`` is empty when the check passed."""
+def _verdict(reason: str, facts: dict, *, try_again: bool = True) -> dict:
+    """``reason`` is empty when the check passed; ``try_again`` counts only when it failed."""
     result = {"ok": not reason, "status": FAILED if reason else PASSED}
     if reason:
         result["reason"] = reason
+        result["try_again"] = try_again
     return {**result, **facts}
 
 
 def _not_tested(reason: str) -> dict:
     """``ok`` is neither true nor false: nobody may read this as a pass."""
     return {"ok": None, "status": NOT_TESTED, "reason": reason}
+
+
+def _with_tries(check, *args) -> dict:
+    """The result of the last try, with the failed ones before it under ``earlier``."""
+    earlier: list[dict] = []
+    while True:
+        result = check(*args)
+        if result["ok"] or not result["try_again"] or len(earlier) + 1 >= TRIES:
+            return {**result, "earlier": earlier} if earlier else result
+        earlier.append(result)
 
 
 def _empty(reply: dict) -> str:
@@ -216,7 +246,7 @@ def _ask(
             messages=[{"role": "user", "content": prompt}],
         )
     except SelftestError as exc:
-        return _verdict(str(exc), {})
+        return _verdict(str(exc), {}, try_again=exc.try_again)
     content = reply["content"]
     reason = ""
     if not content:
@@ -252,7 +282,9 @@ def check_concurrency(endpoint: Endpoint, n: int, max_tokens: int = MAX_TOKENS) 
         "requests": requests,
     }
     return _verdict(
-        f"{len(bad)} of {n} requests failed; {bad[0]}" if bad else "", facts
+        f"{len(bad)} of {n} requests failed; {bad[0]}" if bad else "",
+        facts,
+        try_again=all(r["ok"] or r["try_again"] for r in requests),
     )
 
 
@@ -295,7 +327,7 @@ def check_tool_call(
     try:
         reply = endpoint.chat(messages=[user], **shape)
     except SelftestError as exc:
-        return _verdict(str(exc), {})
+        return _verdict(str(exc), {}, try_again=exc.try_again)
     calls = reply["tool_calls"]
     reason, arguments = _wrong_with_call(reply)
     facts = {
@@ -326,7 +358,9 @@ def check_tool_call(
     try:
         final = endpoint.chat(messages=messages, **shape)
     except SelftestError as exc:
-        return _verdict(f"after the tool's result: {exc}", facts)
+        return _verdict(
+            f"after the tool's result: {exc}", facts, try_again=exc.try_again
+        )
     facts["round_trip"] = {
         **final["facts"],
         "expected": degrees,
@@ -356,14 +390,16 @@ def run_selftest(
             f"concurrency must be within 1..{MAX_CONCURRENCY}, got {concurrency}"
         )
     endpoint = Endpoint(base, key, model, timeout_s)
-    report = {"chat": check_chat(endpoint, max_tokens)}
+    report = {"chat": _with_tries(check_chat, endpoint, max_tokens)}
     if report["chat"]["ok"]:
         report["tool_call"] = (
-            check_tool_call(endpoint, tool_max_tokens)
+            _with_tries(check_tool_call, endpoint, tool_max_tokens)
             if tools
             else _not_tested("switched off")
         )
-        report["concurrency"] = check_concurrency(endpoint, concurrency, max_tokens)
+        report["concurrency"] = _with_tries(
+            check_concurrency, endpoint, concurrency, max_tokens
+        )
     else:
         # A server that hangs would otherwise cost the whole time limit once per check.
         for name in CHECKS[1:]:
@@ -374,12 +410,20 @@ def run_selftest(
 
 
 def summary(report: dict) -> str:
-    """One line for a log: every check with its state, and why it failed."""
+    """One line for a log: every check with its state, why it failed, and whether it needed another try."""
     parts = []
     for name in CHECKS:
         check = report[name]
-        why = f" ({check['reason']})" if check.get("reason") else ""
-        parts.append(f"{name} {check['status']}{why}")
+        said = f"{name} {check['status']}"
+        reasons = [failed["reason"] for failed in check.get("earlier", ())]
+        if reasons and check["ok"]:
+            said += f" at the {NTH[len(reasons)]} try"
+        elif reasons:
+            reasons.append(check["reason"])
+            said += f" {len(reasons)} times"
+        elif check.get("reason"):
+            said += f" ({check['reason']})"
+        parts.append("; ".join([said, *map("{}: {}".format, NTH, reasons)]))
     return "; ".join(parts)
 
 

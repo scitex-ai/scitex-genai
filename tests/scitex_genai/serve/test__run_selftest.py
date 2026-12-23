@@ -65,6 +65,27 @@ def test_a_good_engine_is_announced_with_its_result(tmp_path, start_engine) -> N
     )
 
 
+def test_an_engine_that_needed_a_second_try_is_announced_as_such(
+    tmp_path, start_engine
+) -> None:
+    # Arrange
+    good = start_engine().answer
+    misses = iter([(500, "unlucky")])
+
+    def answer(body: dict) -> object:
+        return next(misses, None) or good(body) if "tools" in body else good(body)
+
+    site = _Site(tmp_path, start_engine(answer))
+
+    # Act
+    site.run()
+
+    # Assert
+    assert (
+        "tool_call passed at the second try; first: HTTP 500: unlucky" in site.lines[0]
+    )
+
+
 def test_the_self_test_comes_before_the_tunnel(tmp_path, start_engine) -> None:
     # Arrange
     good = start_engine().answer

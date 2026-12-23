@@ -75,7 +75,7 @@ def test_a_good_engine_passes_every_check(start_engine) -> None:
         (
             "fails_one_in_parallel",
             ["passed", "passed", "failed"],
-            "1 of 4 requests failed; request 3: HTTP 500: out of memory",
+            "concurrency failed 2 times; first: 1 of 4 requests failed; request 3: HTTP 500",
         ),
         (
             "miscounts",
@@ -142,6 +142,101 @@ def test_an_engine_that_never_finishes_is_given_up(start_engine, broken, name) -
         True,
         True,
     )
+
+
+def _unlucky(good, times: int):
+    """An engine that fails the first ``times`` tool questions, each with its own text."""
+    left = iter(["miss A", "miss B"][:times])
+
+    def answer(body: dict) -> object:
+        if "tools" in body and body["messages"][-1]["role"] == "user":
+            miss = next(left, None)
+            if miss:
+                return 500, miss
+        return good(body)
+
+    return answer
+
+
+@pytest.mark.parametrize(
+    ("times", "ok", "said"),
+    [
+        (0, True, "tool_call passed; concurrency"),
+        (
+            1,
+            True,
+            "tool_call passed at the second try; first: HTTP 500: miss A; concurrency",
+        ),
+        (
+            2,
+            False,
+            "tool_call failed 2 times; first: HTTP 500: miss A; second: HTTP 500: miss B; concurrency",
+        ),
+    ],
+)
+def test_one_unlucky_answer_is_forgiven_and_shown(
+    start_engine, times, ok, said
+) -> None:
+    # Arrange
+    engine = start_engine(_unlucky(start_engine().answer, times))
+
+    # Act
+    report = _run(engine)
+
+    # Assert
+    assert (report["ok"], said in summary(report)) == (ok, True)
+
+
+def test_only_the_failed_check_is_repeated(start_engine) -> None:
+    # Arrange
+    engine = start_engine(_unlucky(start_engine().answer, 1))
+
+    # Act
+    _run(engine)
+    tools = sum("tools" in body for body in engine.seen)
+
+    # Assert
+    assert (tools, len(engine.seen) - tools) == (3, 5)
+
+
+@pytest.mark.parametrize("name", ["hangs", "drips", "repeats_the_key"])
+def test_no_second_try_where_luck_plays_no_part(start_engine, broken, name) -> None:
+    # Arrange
+    engine = start_engine(broken[name])
+
+    # Act
+    _run(engine, timeout_s=0.5)
+
+    # Assert
+    assert len(engine.seen) == 1
+
+
+def test_parallel_chats_are_not_repeated_when_one_hangs(start_engine) -> None:
+    # Arrange
+    good = start_engine().answer
+
+    def answer(body: dict) -> object:
+        return "hang" if "(request 3)" in str(body["messages"]) else good(body)
+
+    engine = start_engine(answer)
+
+    # Act
+    _run(engine, tools=False, timeout_s=1.5)
+
+    # Assert
+    assert len(engine.seen) == 1 + 4
+
+
+def test_a_refused_connection_is_not_tried_again(start_engine) -> None:
+    # Arrange
+    engine = start_engine()
+    engine.close()
+
+    # Act
+    report = _run(engine)
+
+    # Assert
+    assert "earlier" not in report["chat"]
 
 
 def test_an_engine_that_is_gone_fails(start_engine) -> None:

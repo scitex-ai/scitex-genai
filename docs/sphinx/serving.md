@@ -79,8 +79,16 @@ engine with made-up requests:
 | `tool_call` | a question that needs a tool gives no valid tool call, or gives it as text; or the final answer does not use the tool's result, a number made up for this run |
 | `concurrency` | one of several chats sent at once is not answered |
 
-Every request has a time limit from start to end. When the chat fails, the other
-two are not run.
+A failed check is run a second time, at once, because a model may give one
+unlucky answer. If it then passes, the engine is announced, and the log says
+`tool_call passed at the second try; first: <reason>`; an engine that needs this
+often deserves a look. There is no second try after a request that ran out of
+time, a connection that could not be made, or an HTTP 4xx.
+
+Every request has a time limit, counted from its sending to the end of its answer.
+Time in the engine's own queue counts too: with `SELFTEST_CONCURRENCY` above
+`MAX_NUM_SEQS` some requests wait for others, so the limit must leave room for
+that. When the chat fails, the other two checks are not run.
 
 An engine that fails is not announced: the launcher stops the engine, the sidecar
 and the tunnel, writes the reason to the engine's log, and ends with exit code 1.

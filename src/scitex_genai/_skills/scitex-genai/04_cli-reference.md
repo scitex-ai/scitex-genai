@@ -28,7 +28,8 @@ scitex-genai-serve selftest --base http://127.0.0.1:8768/v1 --model NAME \
 ```
 
 One chat, one tool call with its round trip, and N chats at once, against any
-OpenAI-compatible server. Exit code 0: all passed; 1: one failed; 2: wrong call.
+OpenAI-compatible server. A failed check gets one second try, which the result
+shows. Exit code 0: all passed; 1: one failed; 2: wrong call.
 `scitex-genai-serve <key>` runs the same test before it announces an engine; the
 engine's conf sets it up with `SELFTEST`, `SELFTEST_CONCURRENCY`, `SELFTEST_TOOLS`
 and `SELFTEST_TIMEOUT_S`.
