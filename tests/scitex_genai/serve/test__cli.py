@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from scitex_genai.serve._cli import main
+from scitex_genai.serve._guarded import EXIT_REFUSED
 
 SETTINGS = (
     "serve:\n"
@@ -139,6 +140,54 @@ def test_canonical_l2_canary_dry_run_renders_hicache_without_starting(
         True,
         True,
     )
+
+
+def _script(path: Path, body: str) -> Path:
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("answers", "asks_for_key", "said"),
+    [
+        ("only_reasons", True, "failed its self-test"),
+        ("hangs", False, "does not ask for its key"),
+    ],
+)
+def test_a_refused_engine_has_an_exit_code_of_its_own(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    start_engine,
+    broken,
+    engine_key_file: Path,
+    answers: str,
+    asks_for_key: bool,
+    said: str,
+):
+    # Arrange
+    engine = start_engine(broken[answers], asks_for_key=asks_for_key)
+    silent = start_engine()
+    silent.close()  # a port nobody listens on, for the sidecar
+    program = _script(tmp_path / "program", "exec sleep 60")
+    site = _site(tmp_path)
+    with open(tmp_path / "config.yaml", "a") as config:
+        config.write(f"  vllm_bin: {program}\n  litellm_bin: {program}\n")
+        config.write(f"  logs: {tmp_path / 'logs'}\n")
+    for path, old, new in (
+        ("config.yaml", "/keys/litellm.key", str(engine_key_file)),
+        ("models.d/model-a.conf", "/keys/model-a.key", str(engine_key_file)),
+        ("models.d/model-a.conf", "8768", engine.root.rsplit(":", 1)[1]),
+        ("models.d/model-a.conf", "4003", silent.root.rsplit(":", 1)[1]),
+    ):
+        file = tmp_path / path
+        file.write_text(file.read_text().replace(old, new))
+
+    # Act
+    rc = main(["model-a", *site])
+
+    # Assert
+    assert (rc, said in capsys.readouterr().err) == (EXIT_REFUSED, True)
 
 
 def test_list_prints_the_keys(tmp_path: Path, capsys: pytest.CaptureFixture[str]):

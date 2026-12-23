@@ -51,7 +51,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def _refused(self) -> bool:
         given = self.headers.get("Authorization", "")
-        if given == f"Bearer {ENGINE_KEY}":
+        if not self.engine.asks_for_key or given == f"Bearer {ENGINE_KEY}":
             return False
         self._send(401, json.dumps({"error": f"wrong key: {given}"}))
         return True
@@ -99,8 +99,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 class Engine:
     """One running stand-in: where it listens, and the chat requests it was sent."""
 
-    def __init__(self, answer: Callable[[dict], object]) -> None:
+    def __init__(
+        self, answer: Callable[[dict], object], asks_for_key: bool = True
+    ) -> None:
         self.answer = answer
+        self.asks_for_key = asks_for_key
         self.seen: list[dict] = []
         self.closing = threading.Event()
         handler = type("Handler", (_Handler,), {"engine": self})
@@ -124,8 +127,10 @@ def start_engine() -> Iterator[Callable[..., Engine]]:
     """``start_engine(answer)`` starts a stand-in; every one is closed after the test."""
     engines: list[Engine] = []
 
-    def start(answer: Callable[[dict], object] = good) -> Engine:
-        engines.append(Engine(answer))
+    def start(
+        answer: Callable[[dict], object] = good, *, asks_for_key: bool = True
+    ) -> Engine:
+        engines.append(Engine(answer, asks_for_key))
         return engines[-1]
 
     yield start

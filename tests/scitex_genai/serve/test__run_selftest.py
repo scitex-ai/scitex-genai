@@ -161,6 +161,23 @@ def test_the_error_gives_the_reason_and_the_way_out(
         site.runner.run_once()
 
 
+@pytest.mark.parametrize("asks_for_key", [True, False], ids=["test", "key_check"])
+def test_an_engine_that_crashes_while_it_is_checked_is_started_again(
+    tmp_path, start_engine, broken, asks_for_key
+) -> None:
+    # Arrange
+    engine = start_engine(broken["only_reasons"], asks_for_key=asks_for_key)
+    site = _Site(tmp_path, engine)
+    # Alive for the first look, before /health; gone when the check has failed.
+    site.spawner.engine_alive_polls = 1
+
+    # Act
+    site.runner.run_forever()
+
+    # Assert
+    assert (site.runner.engine_starts, site.runner.tunnel_started) == (3, False)
+
+
 def test_the_reason_stands_in_the_engine_log(tmp_path, start_engine, broken) -> None:
     # Arrange
     site = _Site(tmp_path, start_engine(broken["refuses_tools"]))

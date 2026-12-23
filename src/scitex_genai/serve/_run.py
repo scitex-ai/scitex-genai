@@ -14,6 +14,8 @@ Then the engine has to answer (``selftest/engine_selftest``): a chat, a tool
 call with its round trip, several chats at once. ``/health`` says only that a
 process is up. An engine that fails is stopped in the same way, with
 ``EngineSelftestError``; the conf can switch the test or its tool part off.
+An engine whose process ends during the checks has crashed: that is no
+refusal, and it is started again like after any other exit.
 
 The tunnel is open only while a checked engine runs: it opens after both
 checks and is closed when the engine exits. A gateway asks an engine directly
@@ -89,6 +91,8 @@ def _log_message(message: str) -> None:
 
 #: How long a process gets to end after SIGTERM before it is killed.
 STOP_GRACE_S = 60.0
+#: How long an engine that failed a check gets to turn out to have crashed.
+CRASH_GRACE_S = 5
 #: How long a sidecar may answer 5xx before that counts as not refusing.
 SIDECAR_SETTLE_S = 60.0
 
@@ -343,8 +347,16 @@ class EngineRunner:
         self._append(self.launch.engine_log, f"[{_stamp()}] {error}")
         raise error
 
+    def _crashed(self, proc: Any) -> bool:
+        """Has the engine's process ended? It stops answering a moment before it is gone."""
+        for _ in range(CRASH_GRACE_S):
+            if proc.poll() is not None:
+                return True
+            self._sleep(1.0)
+        return proc.poll() is not None
+
     def _test_engine(self, proc: Any) -> str:
-        """What the READY line says about the self-test; raises if the engine failed it."""
+        """What the READY line says about the self-test; "" if the engine crashed; raises if it failed."""
         if self.launch.selftest is None:
             return "self-test off"
         report = self._selftest(
@@ -355,6 +367,8 @@ class EngineRunner:
         self._raise_open_sidecar()  # then the engine did not answer because it was stopped
         result = summary(report)
         if not report["ok"]:
+            if self._crashed(proc):
+                return ""
             message = (
                 f"engine {self.launch.key} answers /health but failed its self-test; it "
                 f"was stopped and is not announced: {result}"
@@ -421,7 +435,7 @@ class EngineRunner:
                 status=self._http_status,
             )
             self._raise_open_sidecar()  # then the engine did not answer because it was stopped
-            if problem:
+            if problem and not self._crashed(proc):
                 self._refuse_engine(
                     proc,
                     EngineOpenError(
@@ -429,14 +443,19 @@ class EngineRunner:
                         f"and was stopped: {problem}"
                     ),
                 )
-            tested = self._test_engine(proc)
-            self._checked.set()
-            if not self.tunnel_started:
-                self.start_tunnel()
-            self._log(
-                f"[serve] === READY: {self.launch.key} {self.launch.health_url} after "
-                f"{readiness.waited_s:.0f}s; {tested}; tunnel {self.launch.tunnel_argv[-2]} -- holding ==="
-            )
+            tested = "" if problem else self._test_engine(proc)
+            if tested:
+                self._checked.set()
+                if not self.tunnel_started:
+                    self.start_tunnel()
+                self._log(
+                    f"[serve] === READY: {self.launch.key} {self.launch.health_url} after "
+                    f"{readiness.waited_s:.0f}s; {tested}; tunnel {self.launch.tunnel_argv[-2]} -- holding ==="
+                )
+            else:
+                self._log(
+                    f"[serve] engine {self.launch.key} exited while it was checked; not announced"
+                )
         else:
             self._log(f"[serve] engine {self.launch.key} not ready: {readiness.reason}")
         proc.wait()
