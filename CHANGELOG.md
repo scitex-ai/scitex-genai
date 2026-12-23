@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
 ### Changed (breaking)
 
 - `scitex_genai.serve` announces an engine only after it has answered correctly. Until
@@ -14,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   empty or its tool calls came back as text. Now a self-test runs first: a chat, a tool
   call with its round trip, and 4 chats at once. A check that fails is tried once more,
   and the log says so. An engine that fails is stopped, the reason stands in its log,
-  and `scitex-genai-serve` ends with exit code 1. What to do before the next start of
+  and `scitex-genai-serve` ends with exit code 78. What to do before the next start of
   an engine:
   - an engine that is not meant to call tools (for example vLLM without a
     `--tool-call-parser`): add `SELFTEST_TOOLS=0` to its conf. The log then says that
@@ -22,6 +24,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - to announce an engine without any test, as before: `SELFTEST=0`.
 
   The tunnel opens later by the time the engine needs for the test's 7 short requests.
+- `scitex-genai-serve <key>` ends with exit code 78, no longer 1, when it refused an
+  engine: it failed its self-test, or it or its sidecar answers without its key.
+- `scitex-genai-serve launch` does not start a refused engine again. Until now it did so
+  every 30 seconds. The other engines go on; when none is left, the job ends with exit
+  code 1. To bring a refused engine back, correct its conf and launch it again. After
+  any other exit an engine is started again, as before.
+
+### Fixed
+
+- The job of `scitex-genai-serve launch` ended as soon as the lease had resubmitted it
+  before the walltime; now its engines go on until the walltime.
+- An engine that crashes while it is checked is started again, not refused.
 
 ### Added
 

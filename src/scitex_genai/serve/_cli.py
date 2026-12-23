@@ -18,6 +18,9 @@ and, against any running server, the self-test an engine must pass before it is 
 ``launch`` books a PERSISTENT scitex-hpc lease whose body is one supervised
 step per key (see ``_launch``); the lease owns the walltime resubmit.
 
+An engine that failed its self-test or answers without its key is refused: exit
+code 78, and ``launch`` does not start it again. After any other exit it does.
+
 This runs ON THE NODE that holds the GPU (a SLURM step inside a held lease).
 Where the allocation comes from is scitex-hpc's business; what runs inside it
 is this.
@@ -37,11 +40,10 @@ from scitex_dev.store import StoreError
 from .._key_file import KeyFileError
 from ._canary import publish_runtime_manifest, validate_runtime
 from ._conf import list_engines, load_engine
-from ._guarded import EngineOpenError
+from ._guarded import EXIT_REFUSED, EngineRefusedError
 from ._launch import book_serve_lease, render_hold_body
 from ._render import Launch, render
 from ._run import EngineRunner
-from ._selftest_conf import EngineSelftestError
 from ._settings import load_serve_settings
 from .selftest import engine_selftest
 
@@ -226,7 +228,10 @@ def main(argv: list[str] | None = None) -> int:
         log.info(f"scitex-genai-serve: canary incarnation -> {destination}")
     try:
         EngineRunner(launch).run_forever()
-    except (EngineOpenError, EngineSelftestError, KeyFileError) as exc:
+    except EngineRefusedError as exc:
+        log.error(f"scitex-genai-serve: {exc}")
+        return EXIT_REFUSED
+    except KeyFileError as exc:
         log.error(f"scitex-genai-serve: {exc}")
         return 1
     return 0

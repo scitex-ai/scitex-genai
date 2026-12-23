@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from ._guarded import EngineRefusedError
 from .selftest.engine_selftest import (
     CONCURRENCY,
     MAX_CONCURRENCY,
@@ -31,7 +32,7 @@ SELFTEST_SETTINGS = (
 MAX_TIMEOUT_S = 86400.0
 
 
-class EngineSelftestError(RuntimeError):
+class EngineSelftestError(EngineRefusedError):
     """The engine answers /health but failed its self-test; everything has been stopped."""
 
 

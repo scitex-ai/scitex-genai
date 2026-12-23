@@ -32,7 +32,8 @@ OpenAI-compatible server. A failed check gets one second try, which the result
 shows. Exit code 0: all passed; 1: one failed; 2: wrong call.
 `scitex-genai-serve <key>` runs the same test before it announces an engine; the
 engine's conf sets it up with `SELFTEST`, `SELFTEST_CONCURRENCY`, `SELFTEST_TOOLS`
-and `SELFTEST_TIMEOUT_S`.
+and `SELFTEST_TIMEOUT_S`. An engine that fails, or that answers without its key, is
+refused with exit code 78, and `scitex-genai-serve launch` does not start it again.
 
 ## Gateway
 

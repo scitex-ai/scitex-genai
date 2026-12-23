@@ -26,7 +26,16 @@ CLOSED = frozenset({401, 403, 404, 405})
 HttpStatus = Callable[[str, str, "str | None"], int]
 
 
-class EngineOpenError(RuntimeError):
+#: ``scitex-genai-serve <key>`` ends with this when it refused the engine. Not 1 (any other failure), not 2 (a wrong
+#: call), and not a code of bash or of a signal (126 and above).
+EXIT_REFUSED = 78
+
+
+class EngineRefusedError(RuntimeError):
+    """The engine must not be served and everything has been stopped. Starting it again unchanged is no use."""
+
+
+class EngineOpenError(EngineRefusedError):
     """The engine or its sidecar does not ask for its key; everything has been stopped."""
 
 

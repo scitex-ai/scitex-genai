@@ -91,8 +91,22 @@ Time in the engine's own queue counts too: with `SELFTEST_CONCURRENCY` above
 that. When the chat fails, the other two checks are not run.
 
 An engine that fails is not announced: the launcher stops the engine, the sidecar
-and the tunnel, writes the reason to the engine's log, and ends with exit code 1.
+and the tunnel, writes the reason to the engine's log, and ends with exit code 78.
 The test runs after every start of the engine, restarts included.
+
+Exit codes of `scitex-genai-serve <key>`:
+
+| Code | Meaning | `scitex-genai-serve launch` |
+| --- | --- | --- |
+| 78 | the engine was refused: it failed its self-test, or it (or its sidecar) answers without its key | does not start it again, and logs what to do |
+| 2 | wrong call, conf or settings | starts it again after 30 seconds |
+| other | any other end, for example a crash or an unreadable key file | starts it again after 30 seconds |
+
+An engine whose process ends during the checks has crashed; it is not refused.
+The other engines of the same allocation go on when one is refused. When none is
+left, the job ends with exit code 1 instead of holding the machine idle. While
+another engine keeps the job alive, a refused one gets its next chance when the
+lease resubmits the job before the walltime.
 
 The conf of an engine can change the test:
 

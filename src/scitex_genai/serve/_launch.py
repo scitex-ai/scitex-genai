@@ -4,8 +4,8 @@ This is ``serve-pair.sh``'s job, put where it belongs. scitex-hpc owns the
 allocation (``Reservation.book(..., persistent=True, hold_body=...)``) and its
 walltime resubmit (the trap the lease wraps around the body); this module
 renders the BODY -- one supervised step per engine, one engine per GPU
-(operator ruling 2026-08-15: TP=1, one instance per card), ``wait`` at the
-end so the batch shell stays alive for SLURM.
+(operator ruling 2026-08-15: TP=1, one instance per card), and waits for the
+steps so the batch shell stays alive for SLURM.
 
 THREE THINGS THE BODY DELIBERATELY DOES NOT DO, each measured on the HPC system:
 - It sets no ``CUDA_VISIBLE_DEVICES``: each engine's conf exports its own and
@@ -17,9 +17,13 @@ THREE THINGS THE BODY DELIBERATELY DOES NOT DO, each measured on the HPC system:
 - It runs the steps in the background and ``wait``s: a foreground child
   blocks the lease's trap delivery until it exits.
 
-And one it does: it aborts on rc=127 (command not found), which never
-self-heals, instead of retrying forever -- the failure that left an
-allocation idling for hours with an unreadable log.
+And two it does, both instead of retrying forever:
+- It gives an engine up on rc=127 (command not found), which never self-heals
+  -- the failure that left an allocation idling for hours with an unreadable
+  log -- and on ``EXIT_REFUSED``: the engine failed its self-test or answers
+  without its key, and would load for many minutes only to be refused again.
+- The other engines go on. When none is left, the job ends with 1 rather than
+  hold the machine idle.
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from ._conf import list_engines
+from ._guarded import EXIT_REFUSED
 from ._settings import ServeSettings
 
 DEFAULT_RESTART_S = 30
@@ -94,11 +99,20 @@ def render_hold_body(
         '      echo "[serve-launch] rc=127 is command-not-found and never self-heals; aborting" >&2',
         "      exit 127",
         "    fi",
+        f'    if [ "$rc" -eq {EXIT_REFUSED} ]; then',
+        '      echo "[serve-launch] engine $key was REFUSED: it failed its self-test or answers without its key'
+        " (the reason is in the line of scitex-genai-serve above and at the end of its engine log)."
+        ' It is not started again; correct its conf, then launch it again" >&2',
+        f"      exit {EXIT_REFUSED}",
+        "    fi",
         f"    sleep {restart_s}",
         "  done",
         "}",
         *[f"_step {shlex.quote(key)} &" for key in engines],
-        "wait",
+        # The lease's trap interrupts ``wait``; the steps run on, so wait again.
+        'while [ -n "$(jobs -rp)" ]; do wait; done',
+        'echo "[serve-launch] $(date -u +%FT%TZ) no engine is left; the job ends" >&2',
+        "exit 1",
     ]
     return "\n".join(lines) + "\n"
 

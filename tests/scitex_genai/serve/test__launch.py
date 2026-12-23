@@ -66,17 +66,6 @@ def test_one_backgrounded_step_per_engine():
     ]
 
 
-def test_the_body_ends_by_waiting_for_the_steps():
-    # Arrange
-    keys = ["engine-a"]
-
-    # Act
-    body = render_hold_body(keys, _settings())
-
-    # Assert
-    assert body.rstrip().splitlines()[-1] == "wait"
-
-
 def test_each_step_is_an_overlapping_exact_srun_of_the_serve_command():
     # Arrange
     body = render_hold_body(["engine-a"], _settings())
