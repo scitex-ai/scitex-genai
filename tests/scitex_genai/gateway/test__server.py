@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import pytest_asyncio
+from _waits import MUST_HAPPEN_S, until
 
 # The gateway app is FastAPI-based (`create_app` resolves fastapi lazily);
 # skip cleanly on installs without the [gateway] extra.
@@ -612,7 +613,9 @@ async def test_admin_status_is_authenticated_and_reports_observed_metrics(
     upstream = upstream_factory(chunks=(reply,))
     lines: list[str] = []
     backend = InferenceBackend(
-        InferenceUpstreamPool.from_urls(upstream.url), journal=lines.append
+        InferenceUpstreamPool.from_urls(upstream.url),
+        journal=lines.append,
+        health_probe_timeout_s=MUST_HAPPEN_S,
     )
 
     # Act
@@ -724,7 +727,9 @@ async def test_drain_barrier_refuses_racing_request_and_drains_owned_work(
                 headers={"x-api-key": "relay-secret", "x-session-id": "owned"},
             )
         )
-        upstream_started = await asyncio.to_thread(upstream.request_started.wait, 2)
+        upstream_started = await asyncio.to_thread(
+            upstream.request_started.wait, MUST_HAPPEN_S
+        )
         queued_task = asyncio.create_task(
             test_client.post(
                 "/v1/messages",
@@ -732,31 +737,25 @@ async def test_drain_barrier_refuses_racing_request_and_drains_owned_work(
                 headers={"x-api-key": "relay-secret", "x-session-id": "queued"},
             )
         )
-        for _ in range(1000):
-            if pool.upstreams[0].queued == 1:
-                break
-            await asyncio.sleep(0.001)
+        await until(lambda: pool.upstreams[0].queued == 1)
         drain_task = asyncio.create_task(
             test_client.post(
-                "/admin/drain?timeout_s=2",
+                f"/admin/drain?timeout_s={MUST_HAPPEN_S}",
                 headers={"x-api-key": "relay-secret"},
             )
         )
-        for _ in range(1000):
-            if pool.draining:
-                break
-            await asyncio.sleep(0.001)
+        await until(lambda: pool.draining)
         racing = await test_client.post(
             "/v1/messages",
             json=_relay_body(),
             headers={"x-api-key": "relay-secret", "x-session-id": "racing"},
         )
-        queued = await asyncio.wait_for(queued_task, 1)
+        queued = await asyncio.wait_for(queued_task, MUST_HAPPEN_S)
         health = await test_client.get("/health")
         barrier_waiting = not drain_task.done()
         release_upstream.set()
-        admitted = await asyncio.wait_for(admitted_task, 2)
-        drained = await asyncio.wait_for(drain_task, 2)
+        admitted = await asyncio.wait_for(admitted_task, MUST_HAPPEN_S)
+        drained = await asyncio.wait_for(drain_task, MUST_HAPPEN_S)
 
     # Assert
     assert (
@@ -900,7 +899,8 @@ async def test_relay_app_health_names_the_upstreams(upstream_factory) -> None:
                     token_capacity=1_600_000,
                 ),
             )
-        )
+        ),
+        health_probe_timeout_s=MUST_HAPPEN_S,
     )
     # Act
     async with _serving(backend) as test_client:
@@ -1005,17 +1005,14 @@ async def test_relay_health_clears_recovered_cooldown_and_wakes_waiter() -> None
     )
     admitted = await pool.acquire("first")
     waiting = asyncio.create_task(pool.acquire("second"))
-    for _ in range(100):
-        if pool.upstreams[0].queued == 1:
-            break
-        await asyncio.sleep(0)
+    await until(lambda: pool.upstreams[0].queued == 1)
     await pool.cool_down(pool.upstreams[0], 30)
     await pool.release(admitted)
     backend = InferenceBackend(pool, health_probe=reachable)
     # Act
     async with _serving(backend) as test_client:
         response = await test_client.get("/health")
-        recovered = await asyncio.wait_for(waiting, timeout=0.1)
+        recovered = await asyncio.wait_for(waiting, timeout=MUST_HAPPEN_S)
     payload = response.json()
     member = payload["members"][0]
     await pool.release(recovered)
@@ -1190,13 +1187,10 @@ async def test_relay_health_exposes_live_admission_counts(upstream_factory) -> N
     # The counting assertions do not depend on probe latency; give the live
     # loopback probe a generous budget so CI load cannot fence the member
     # (1s default) and turn the queued waiter into an unreachable error.
-    backend = InferenceBackend(pool, health_probe_timeout_s=30.0)
+    backend = InferenceBackend(pool, health_probe_timeout_s=MUST_HAPPEN_S)
     admitted = await pool.acquire("first")
     waiting = asyncio.create_task(pool.acquire("second"))
-    for _ in range(100):
-        if pool.upstreams[0].queued == 1:
-            break
-        await asyncio.sleep(0)
+    await until(lambda: pool.upstreams[0].queued == 1)
 
     # Act
     async with _serving(backend) as test_client:
@@ -1228,13 +1222,10 @@ async def test_relay_health_exposes_live_token_admission_counts(
     )
     # Same generous probe budget as the admission-counts test above: this
     # test also holds a queued waiter across a live /health probe.
-    backend = InferenceBackend(pool, health_probe_timeout_s=30.0)
+    backend = InferenceBackend(pool, health_probe_timeout_s=MUST_HAPPEN_S)
     admitted = await pool.acquire("first", input_tokens=700)
     waiting = asyncio.create_task(pool.acquire("second", input_tokens=400))
-    for _ in range(100):
-        if pool.upstreams[0].queued == 1:
-            break
-        await asyncio.sleep(0)
+    await until(lambda: pool.upstreams[0].queued == 1)
 
     # Act
     async with _serving(backend) as test_client:
@@ -1312,13 +1303,10 @@ async def test_sigterm_closes_queue_before_uvicorn_drains_admitted_request(
         host="127.0.0.1",
         port=0,
         log_level="warning",
-        timeout_graceful_shutdown=5,
+        timeout_graceful_shutdown=int(MUST_HAPPEN_S),
     )
     serve_task = asyncio.create_task(server.serve())
-    for _ in range(1000):
-        if server.started:
-            break
-        await asyncio.sleep(0.01)
+    await until(lambda: server.started)
     port = server.servers[0].sockets[0].getsockname()[1]
 
     # Act
@@ -1330,7 +1318,7 @@ async def test_sigterm_closes_queue_before_uvicorn_drains_admitted_request(
                 headers={"x-api-key": "relay-secret", "x-session-id": "admitted"},
             )
         )
-        started = await asyncio.to_thread(upstream.request_started.wait, 2)
+        started = await asyncio.to_thread(upstream.request_started.wait, MUST_HAPPEN_S)
         queued_task = asyncio.create_task(
             client.post(
                 "/v1/messages",
@@ -1338,20 +1326,17 @@ async def test_sigterm_closes_queue_before_uvicorn_drains_admitted_request(
                 headers={"x-api-key": "relay-secret", "x-session-id": "queued"},
             )
         )
-        for _ in range(1000):
-            if pool.upstreams[0].queued == 1:
-                break
-            await asyncio.sleep(0.001)
+        await until(lambda: pool.upstreams[0].queued == 1)
         server.handle_exit(signal.SIGTERM, None)
         # Uvicorn re-raises captured OS signals after ``serve`` returns. This
         # test invokes the real handler directly, so consume that bookkeeping
         # entry rather than terminating the pytest process afterward.
         server._captured_signals.clear()
-        queued_response = await asyncio.wait_for(queued_task, timeout=2)
+        queued_response = await asyncio.wait_for(queued_task, timeout=MUST_HAPPEN_S)
         draining = not serve_task.done()
         release_upstream.set()
-        admitted_response = await asyncio.wait_for(admitted_task, timeout=2)
-        await asyncio.wait_for(serve_task, timeout=2)
+        admitted_response = await asyncio.wait_for(admitted_task, timeout=MUST_HAPPEN_S)
+        await asyncio.wait_for(serve_task, timeout=MUST_HAPPEN_S)
 
     # Assert
     assert (
@@ -1381,13 +1366,10 @@ async def test_rollout_sigterm_drains_admitted_and_queued_without_503(
         host="127.0.0.1",
         port=0,
         log_level="warning",
-        timeout_graceful_shutdown=5,
+        timeout_graceful_shutdown=int(MUST_HAPPEN_S),
     )
     serve_task = asyncio.create_task(server.serve())
-    for _ in range(1000):
-        if server.started:
-            break
-        await asyncio.sleep(0.01)
+    await until(lambda: server.started)
     port = server.servers[0].sockets[0].getsockname()[1]
 
     # Act
@@ -1399,7 +1381,7 @@ async def test_rollout_sigterm_drains_admitted_and_queued_without_503(
                 headers={"x-api-key": "relay-secret", "x-session-id": "admitted"},
             )
         )
-        await asyncio.to_thread(upstream.request_started.wait, 2)
+        await asyncio.to_thread(upstream.request_started.wait, MUST_HAPPEN_S)
         queued_task = asyncio.create_task(
             client.post(
                 "/v1/messages",
@@ -1407,17 +1389,14 @@ async def test_rollout_sigterm_drains_admitted_and_queued_without_503(
                 headers={"x-api-key": "relay-secret", "x-session-id": "queued"},
             )
         )
-        for _ in range(1000):
-            if pool.upstreams[0].queued == 1:
-                break
-            await asyncio.sleep(0.001)
+        await until(lambda: pool.upstreams[0].queued == 1)
         server.handle_exit(signal.SIGTERM, None)
         server._captured_signals.clear()
         still_queued = not queued_task.done()
         release_first.set()
-        admitted = await asyncio.wait_for(admitted_task, 2)
-        queued = await asyncio.wait_for(queued_task, 2)
-        await asyncio.wait_for(serve_task, 2)
+        admitted = await asyncio.wait_for(admitted_task, MUST_HAPPEN_S)
+        queued = await asyncio.wait_for(queued_task, MUST_HAPPEN_S)
+        await asyncio.wait_for(serve_task, MUST_HAPPEN_S)
 
     # Assert
     assert (
@@ -1493,14 +1472,11 @@ async def test_real_disconnect_before_headers_does_not_log_asgi_error(
         host="127.0.0.1",
         port=0,
         log_level="error",
-        timeout_graceful_shutdown=5,
+        timeout_graceful_shutdown=int(MUST_HAPPEN_S),
     )
     caplog.set_level(logging.ERROR, logger="uvicorn.error")
     serve_task = asyncio.create_task(server.serve())
-    for _ in range(1000):
-        if server.started:
-            break
-        await asyncio.sleep(0.01)
+    await until(lambda: server.started)
     port = server.servers[0].sockets[0].getsockname()[1]
     payload = json.dumps({"model": "m", "input": "cold", "stream": True}).encode()
     _, writer = await asyncio.open_connection("127.0.0.1", port)
@@ -1514,17 +1490,16 @@ async def test_real_disconnect_before_headers_does_not_log_asgi_error(
         + payload
     )
     await writer.drain()
-    started = await asyncio.to_thread(upstream.request_started.wait, 2)
+    started = await asyncio.to_thread(upstream.request_started.wait, MUST_HAPPEN_S)
 
     # Act
     writer.close()
     await writer.wait_closed()
-    for _ in range(1000):
-        if len(upstream.requests) >= 2 and pool.status()[0]["in_flight"] == 0:
-            break
-        await asyncio.sleep(0.01)
+    await until(
+        lambda: len(upstream.requests) >= 2 and pool.status()[0]["in_flight"] == 0
+    )
     server.should_exit = True
-    await asyncio.wait_for(serve_task, timeout=2)
+    await asyncio.wait_for(serve_task, timeout=MUST_HAPPEN_S)
     asgi_errors = [
         record.getMessage()
         for record in caplog.records
@@ -1569,14 +1544,11 @@ async def test_real_disconnect_after_upstream_headers_aborts_before_downstream_2
         host="127.0.0.1",
         port=0,
         log_level="error",
-        timeout_graceful_shutdown=5,
+        timeout_graceful_shutdown=int(MUST_HAPPEN_S),
     )
     caplog.set_level(logging.ERROR, logger="uvicorn.error")
     serve_task = asyncio.create_task(server.serve())
-    for _ in range(1000):
-        if server.started:
-            break
-        await asyncio.sleep(0.01)
+    await until(lambda: server.started)
     port = server.servers[0].sockets[0].getsockname()[1]
     payload = json.dumps({"model": "m", "input": "cold", "stream": True}).encode()
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
@@ -1590,7 +1562,9 @@ async def test_real_disconnect_after_upstream_headers_aborts_before_downstream_2
         + payload
     )
     await writer.drain()
-    headers_sent = await asyncio.to_thread(upstream.response_headers_sent.wait, 5)
+    headers_sent = await asyncio.to_thread(
+        upstream.response_headers_sent.wait, MUST_HAPPEN_S
+    )
 
     # Act
     # No downstream response headers are committed until the first upstream
@@ -1603,12 +1577,11 @@ async def test_real_disconnect_after_upstream_headers_aborts_before_downstream_2
 
     writer.close()
     await writer.wait_closed()
-    for _ in range(1000):
-        if len(upstream.requests) >= 2 and pool.status()[0]["in_flight"] == 0:
-            break
-        await asyncio.sleep(0.01)
+    await until(
+        lambda: len(upstream.requests) >= 2 and pool.status()[0]["in_flight"] == 0
+    )
     server.should_exit = True
-    await asyncio.wait_for(serve_task, timeout=2)
+    await asyncio.wait_for(serve_task, timeout=MUST_HAPPEN_S)
 
     # Assert
     assert (
@@ -1662,14 +1635,11 @@ async def test_asgi_disconnect_removes_request_waiting_for_admission(
         sent.append(message)
 
     request_task = asyncio.create_task(app(scope, receive, send))
-    for _ in range(100):
-        if pool.status()[0]["queued"] == 1:
-            break
-        await asyncio.sleep(0)
+    await until(lambda: pool.status()[0]["queued"] == 1)
 
     # Act
     await incoming.put({"type": "http.disconnect"})
-    await asyncio.wait_for(request_task, timeout=1)
+    await asyncio.wait_for(request_task, timeout=MUST_HAPPEN_S)
     state = pool.status()[0]
     await pool.release(occupying)
 

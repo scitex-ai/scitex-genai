@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from _waits import MUST_HAPPEN_S
 
 from scitex_genai.serve._guarded import EXIT_REFUSED
 from scitex_genai.serve._launch import render_hold_body
@@ -25,7 +26,7 @@ REFUSED = f"exit {EXIT_REFUSED}"
 CRASH_TWICE = f'[ "$(grep -c crashing started)" -le 2 ] && exit 1; {REFUSED}'
 #: Bounded, so that nothing stays behind when a test fails.
 UNTIL_RELEASED = (
-    f"n=0; while [ ! -e release ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done; "
+    f"n=0; while [ ! -e release ] && [ $n -lt 2400 ]; do sleep 0.05; n=$((n+1)); done; "
     f"{REFUSED}"
 )
 
@@ -65,7 +66,7 @@ class _Job:
         return path.read_text().split().count(key) if path.exists() else 0
 
     def wait_until(self, state) -> None:
-        end = time.monotonic() + 20
+        end = time.monotonic() + MUST_HAPPEN_S
         while not state() and time.monotonic() < end:
             time.sleep(0.01)
 
@@ -95,7 +96,7 @@ def test_a_refused_engine_is_not_started_again_and_the_job_ends(start_job) -> No
     job = start_job({"engine-a": REFUSED})
 
     # Act
-    code = job.process.wait(timeout=20)
+    code = job.process.wait(timeout=MUST_HAPPEN_S)
 
     # Assert
     assert (job.starts("engine-a"), code) == (1, 1)
@@ -106,7 +107,7 @@ def test_the_log_says_why_and_what_to_do_in_one_line(start_job) -> None:
     job = start_job({"engine-a": REFUSED})
 
     # Act
-    job.process.wait(timeout=20)
+    job.process.wait(timeout=MUST_HAPPEN_S)
     lines = [line for line in job.log.read_text().splitlines() if "REFUSED" in line]
 
     # Assert
@@ -121,7 +122,7 @@ def test_a_crashed_engine_is_started_again(start_job) -> None:
     job = start_job({"crashing": CRASH_TWICE})
 
     # Act
-    job.process.wait(timeout=20)
+    job.process.wait(timeout=MUST_HAPPEN_S)
 
     # Assert
     assert job.starts("crashing") == 3
@@ -147,7 +148,7 @@ def test_the_job_ends_non_zero_when_every_engine_is_refused(start_job) -> None:
 
     # Act
     (job.folder / "release").touch()
-    code = job.process.wait(timeout=20)
+    code = job.process.wait(timeout=MUST_HAPPEN_S)
 
     # Assert
     assert (code, "no engine is left" in job.log.read_text()) == (1, True)

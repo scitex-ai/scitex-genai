@@ -7,6 +7,7 @@ and reads a real chunked reply — the same path a vLLM upstream exercises.
 
 from __future__ import annotations
 
+import asyncio
 import http.server
 import os
 import socket
@@ -14,7 +15,9 @@ import threading
 from collections.abc import Callable, Iterator
 from typing import Any
 
+import httpx
 import pytest
+from _waits import HOLD_S, MUST_HAPPEN_S
 from scitex_config import get_scitex_dir
 
 from scitex_genai.gateway._secrets import GATEWAY_KEY_ENV
@@ -150,7 +153,7 @@ class RecordingUpstream:
                 if upstream.block_until is not None and (
                     upstream.block_path is None or self.path == upstream.block_path
                 ):
-                    upstream.block_until.wait(timeout=10)
+                    upstream.block_until.wait(timeout=HOLD_S)
                 response_status = (
                     upstream.abort_status
                     if self.path == "/abort_request"
@@ -165,7 +168,7 @@ class RecordingUpstream:
                     upstream.block_before_first_chunk is not None
                     and self.path != "/abort_request"
                 ):
-                    upstream.block_before_first_chunk.wait(timeout=10)
+                    upstream.block_before_first_chunk.wait(timeout=HOLD_S)
                 for index, chunk in enumerate(upstream.chunks):
                     self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
                     self.wfile.flush()
@@ -174,7 +177,7 @@ class RecordingUpstream:
                         and upstream.block_after_first_chunk is not None
                         and self.path != "/abort_request"
                     ):
-                        upstream.block_after_first_chunk.wait(timeout=10)
+                        upstream.block_after_first_chunk.wait(timeout=HOLD_S)
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
 
@@ -200,10 +203,12 @@ class RecordingUpstream:
         import socket as _socket
         import time as _time
 
-        _deadline = _time.monotonic() + 5.0
+        _deadline = _time.monotonic() + MUST_HAPPEN_S
         while True:
             try:
-                with _socket.create_connection(("127.0.0.1", self.server.server_address[1]), timeout=0.2):
+                with _socket.create_connection(
+                    ("127.0.0.1", self.server.server_address[1]), timeout=0.2
+                ):
                     break
             except OSError:
                 if _time.monotonic() > _deadline:
@@ -213,6 +218,22 @@ class RecordingUpstream:
     def close(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+
+
+@pytest.fixture(autouse=True, scope="session")
+def the_http_client_is_loaded() -> None:
+    """Send one request before any test: httpx loads what it connects with only then, about a hundred modules.
+
+    That took up to a second on a busy machine, inside whatever the first relay test of a process was timing.
+    """
+    upstream = RecordingUpstream()
+
+    async def ask() -> None:
+        async with httpx.AsyncClient(timeout=MUST_HAPPEN_S) as client:
+            await client.get(upstream.url + "/metrics")
+
+    asyncio.run(ask())
+    upstream.close()
 
 
 @pytest.fixture

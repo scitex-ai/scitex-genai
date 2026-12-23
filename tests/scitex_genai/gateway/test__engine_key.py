@@ -6,6 +6,7 @@ import contextlib
 from types import SimpleNamespace
 
 import pytest
+from _waits import MUST_HAPPEN_S
 
 from scitex_genai.gateway._engine_key import (
     EngineKeyError,
@@ -260,7 +261,7 @@ async def test_the_health_probe_shows_whether_the_key_opens_the_engine(
     (tmp_path / "right.key").write_text("engine-key-1")
     (tmp_path / "wrong.key").write_text("another-key")
     backend = _backend(
-        ("a", engine.url, tmp_path / file_name), health_probe_timeout_s=30.0
+        ("a", engine.url, tmp_path / file_name), health_probe_timeout_s=MUST_HAPPEN_S
     )
     # Act
     observed = (await backend.probe_upstreams())[0]
@@ -274,7 +275,7 @@ async def test_an_engine_with_a_key_is_unreachable_for_an_entry_without_one(
 ) -> None:
     # Arrange
     engine = upstream_factory(required_key="engine-key-1")
-    backend = _backend(("a", engine.url, ""), health_probe_timeout_s=30.0)
+    backend = _backend(("a", engine.url, ""), health_probe_timeout_s=MUST_HAPPEN_S)
     # Act
     observed = (await backend.probe_upstreams())[0]
     # Assert

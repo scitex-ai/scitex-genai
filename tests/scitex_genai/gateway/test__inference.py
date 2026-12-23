@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 from types import SimpleNamespace
 
 import pytest
+from _waits import MUST_HAPPEN_S, until
 
 from scitex_genai.gateway._errors import (
     InferenceAdmissionError,
@@ -563,7 +564,7 @@ async def test_reachability_watcher_closes_post_admission_fence_race() -> None:
 
     # Act
     reason = await asyncio.wait_for(
-        pool.wait_until_unreachable(member.alias, generation), timeout=0.1
+        pool.wait_until_unreachable(member.alias, generation), timeout=MUST_HAPPEN_S
     )
 
     # Assert
@@ -599,11 +600,13 @@ async def test_inflight_request_fails_fast_then_retry_uses_reachable_member(
         # Finish real request-arrival setup before fencing its member. The
         # scheduler metrics probe may precede generation dispatch on slow CI.
         await _wait_for_requests(failed, 1)
-        started = await asyncio.to_thread(failed.request_started.wait, 1)
+        started = await asyncio.to_thread(failed.request_started.wait, MUST_HAPPEN_S)
 
         # Act
         await backend.probe_upstreams()
-        first_error = await asyncio.wait_for(_raised_async(first), timeout=1)
+        first_error = await asyncio.wait_for(
+            _raised_async(first), timeout=MUST_HAPPEN_S
+        )
     finally:
         # Never leave the real HTTP fixture blocked when the assertion above
         # fails; otherwise fixture teardown obscures the relay failure.
@@ -626,33 +629,20 @@ async def test_inflight_request_fails_fast_then_retry_uses_reachable_member(
 
 
 async def _wait_for_queue(pool: InferenceUpstreamPool, size: int) -> None:
-    # Relay admission can be preceded by bounded control-plane I/O (for
-    # example the SGLang generation-bearing metrics probe). Zero-duration
-    # event-loop yields do not give the real HTTP server thread a deterministic
-    # amount of time to answer on slower CI interpreters.
-    for _ in range(200):
-        if sum(member.queued for member in pool.upstreams) == size:
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError(f"queue did not reach {size}: {pool.status()}")
+    await until(
+        lambda: sum(member.queued for member in pool.upstreams) == size,
+        f"a queue of {size}",
+    )
 
 
 async def _wait_for_requests(upstream, size: int) -> None:
-    for _ in range(200):
-        if len(upstream.requests) >= size:
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError(
-        f"upstream saw {len(upstream.requests)} requests, wanted {size}"
+    await until(
+        lambda: len(upstream.requests) >= size, f"request {size} at the upstream"
     )
 
 
 async def _wait_for_in_flight(pool: InferenceUpstreamPool, value: int) -> None:
-    for _ in range(200):
-        if pool.status()[0]["in_flight"] == value:
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError(f"in_flight did not reach {value}: {pool.status()}")
+    await until(lambda: pool.status()[0]["in_flight"] == value, f"in_flight {value}")
 
 
 @pytest.mark.asyncio
@@ -858,7 +848,9 @@ async def test_token_admission_backfills_with_work_that_fits_now() -> None:
     await _wait_for_queue(pool, 1)
 
     # Act: 200 tokens fit the 300-token remainder and must not wait behind 400.
-    short = await asyncio.wait_for(pool.acquire("short", input_tokens=200), timeout=0.1)
+    short = await asyncio.wait_for(
+        pool.acquire("short", input_tokens=200), timeout=MUST_HAPPEN_S
+    )
     observed = pool.status()[0]
     await pool.release(short, input_tokens=200, session_id="short")
     await pool.release(active, input_tokens=700, session_id="long-active")
@@ -894,9 +886,9 @@ async def test_token_backfill_is_bounded_so_large_work_cannot_starve() -> None:
     await _wait_for_queue(pool, 2)
     blocked = (not large.done(), not second_short.done())
     await pool.release(active, input_tokens=700, session_id="long-active")
-    admitted_large = await asyncio.wait_for(large, timeout=0.1)
+    admitted_large = await asyncio.wait_for(large, timeout=MUST_HAPPEN_S)
     await pool.release(admitted_large, input_tokens=400, session_id="long-waiting")
-    admitted_short = await asyncio.wait_for(second_short, timeout=0.1)
+    admitted_short = await asyncio.wait_for(second_short, timeout=MUST_HAPPEN_S)
     await pool.release(admitted_short, input_tokens=200, session_id="short-2")
 
     # Assert
@@ -918,10 +910,10 @@ async def test_aged_ordinary_work_precedes_new_priority_work() -> None:
 
     # Act
     await pool.release(active, session_id="active")
-    first = await asyncio.wait_for(ordinary, timeout=0.1)
+    first = await asyncio.wait_for(ordinary, timeout=MUST_HAPPEN_S)
     priority_waited = not priority.done()
     await pool.release(first, session_id="ordinary")
-    second = await asyncio.wait_for(priority, timeout=0.1)
+    second = await asyncio.wait_for(priority, timeout=MUST_HAPPEN_S)
     await pool.release(second, session_id="priority")
 
     # Assert
@@ -1355,7 +1347,9 @@ async def test_cold_work_stays_preemptible_after_headers_until_first_body_byte(
             headers={"x-scitex-session-id": "cold"},
         )
     )
-    headers_sent = await asyncio.to_thread(upstream.response_headers_sent.wait, 2)
+    headers_sent = await asyncio.to_thread(
+        upstream.response_headers_sent.wait, MUST_HAPPEN_S
+    )
 
     # Act
     hot = await asyncio.wait_for(
@@ -1365,10 +1359,10 @@ async def test_cold_work_stays_preemptible_after_headers_until_first_body_byte(
             body=body,
             headers={"x-scitex-session-id": "hot"},
         ),
-        timeout=2,
+        timeout=MUST_HAPPEN_S,
     )
     await _collect(hot.body)
-    cold = await asyncio.wait_for(cold_task, timeout=2)
+    cold = await asyncio.wait_for(cold_task, timeout=MUST_HAPPEN_S)
     await _collect(cold.body)
     snapshot = backend.continuation_qos.snapshot()
 
@@ -1402,7 +1396,7 @@ async def test_predicted_cold_continuation_yields_to_predicted_hot_continuation(
         pool,
         continuation_qos_enabled=True,
         cache_report_enabled=True,
-        health_probe_timeout_s=30,
+        health_probe_timeout_s=MUST_HAPPEN_S,
     )
     body = b'{"model":"m","messages":[{"role":"user","content":"hello"}]}'
     upstream.chunks = (
@@ -1435,7 +1429,7 @@ async def test_predicted_cold_continuation_yields_to_predicted_hot_continuation(
             headers={"x-scitex-session-id": "cold"},
         )
     )
-    await asyncio.to_thread(upstream.response_headers_sent.wait, 30)
+    await asyncio.to_thread(upstream.response_headers_sent.wait, MUST_HAPPEN_S)
 
     # Act
     hot = await asyncio.wait_for(
@@ -1445,10 +1439,10 @@ async def test_predicted_cold_continuation_yields_to_predicted_hot_continuation(
             body=body,
             headers={"x-scitex-session-id": "hot"},
         ),
-        timeout=30,
+        timeout=MUST_HAPPEN_S,
     )
     await _collect(hot.body)
-    cold = await asyncio.wait_for(cold_task, timeout=30)
+    cold = await asyncio.wait_for(cold_task, timeout=MUST_HAPPEN_S)
     await _collect(cold.body)
     snapshot = backend.continuation_qos.snapshot()
 
@@ -1478,7 +1472,10 @@ async def test_predicted_cold_waits_while_hot_response_is_already_streaming(
         cold_prefill_min_tokens=100,
     )
     backend = InferenceBackend(
-        pool, continuation_qos_enabled=True, cache_report_enabled=True
+        pool,
+        continuation_qos_enabled=True,
+        cache_report_enabled=True,
+        health_probe_timeout_s=MUST_HAPPEN_S,
     )
     body = b'{"model":"m","messages":[{"role":"user","content":"hello"}]}'
     upstream.chunks = (
@@ -1532,7 +1529,7 @@ async def test_predicted_cold_waits_while_hot_response_is_already_streaming(
     )
     decode_gate.set()
     remaining = b"".join([chunk async for chunk in hot_body])
-    cold = await asyncio.wait_for(cold_task, timeout=2)
+    cold = await asyncio.wait_for(cold_task, timeout=MUST_HAPPEN_S)
     await _collect(cold.body)
 
     # Assert
@@ -1572,7 +1569,7 @@ async def test_post_header_preemption_refuses_handoff_when_abort_is_unconfirmed(
             headers={"x-scitex-session-id": "cold"},
         )
     )
-    await asyncio.to_thread(upstream.response_headers_sent.wait, 2)
+    await asyncio.to_thread(upstream.response_headers_sent.wait, MUST_HAPPEN_S)
 
     # Act
     hot_task = asyncio.create_task(
@@ -1583,9 +1580,9 @@ async def test_post_header_preemption_refuses_handoff_when_abort_is_unconfirmed(
             headers={"x-scitex-session-id": "hot"},
         )
     )
-    refused = await asyncio.wait_for(_raised_async(hot_task), timeout=2)
+    refused = await asyncio.wait_for(_raised_async(hot_task), timeout=MUST_HAPPEN_S)
     body_gate.set()
-    cold = await asyncio.wait_for(cold_task, timeout=2)
+    cold = await asyncio.wait_for(cold_task, timeout=MUST_HAPPEN_S)
     await _collect(cold.body)
     snapshot = backend.continuation_qos.snapshot()
 
@@ -2087,7 +2084,7 @@ async def test_cleanup_reaper_retries_abort_then_releases_exactly_once(
     upstream.abort_status = 200
     reapers = tuple(backend._cleanup_reapers)
     await _wait_for_in_flight(pool, 0)
-    await asyncio.wait_for(asyncio.gather(*reapers), timeout=2)
+    await asyncio.wait_for(asyncio.gather(*reapers), timeout=MUST_HAPPEN_S)
     snapshot = backend.continuation_qos.snapshot()
     settled = backend.request_lifecycle.snapshot()
     await backend.close()
@@ -2503,6 +2500,7 @@ async def test_relay_journal_reports_ttft_prefix_and_upstream_cache_tiers(
         InferenceUpstreamPool.from_urls(upstream.url),
         journal=lines.append,
         cache_report_enabled=True,
+        health_probe_timeout_s=MUST_HAPPEN_S,
     )
     body = json.dumps(
         {
@@ -3024,7 +3022,7 @@ async def test_cold_prefill_guard_serializes_only_cold_requests() -> None:
     await pool.release(
         first, input_tokens=256_000, session_id="cold-1", cold_prefill=True
     )
-    second = await asyncio.wait_for(blocked, timeout=1)
+    second = await asyncio.wait_for(blocked, timeout=MUST_HAPPEN_S)
     observed_cold_count = second.cold_prefills_in_flight
     await pool.release(
         second, input_tokens=256_000, session_id="cold-2", cold_prefill=True
@@ -3052,9 +3050,9 @@ async def test_cold_isolation_uses_bounded_bypasses_to_avoid_starvation() -> Non
     await _wait_for_queue(pool, 2)
     both_waiting = not cold.done() and not later_hot.done()
     await pool.release(active, session_id="hot-active")
-    admitted_cold = await asyncio.wait_for(cold, timeout=0.1)
+    admitted_cold = await asyncio.wait_for(cold, timeout=MUST_HAPPEN_S)
     await pool.release(admitted_cold, session_id="cold", cold_prefill=True)
-    admitted_hot = await asyncio.wait_for(later_hot, timeout=0.1)
+    admitted_hot = await asyncio.wait_for(later_hot, timeout=MUST_HAPPEN_S)
     await pool.release(admitted_hot, session_id="hot-later")
 
     # Assert
@@ -3106,7 +3104,7 @@ async def test_confirmed_release_precedes_blocked_transport_close() -> None:
     )
 
     # Act
-    await asyncio.wait_for(close_started.wait(), timeout=1)
+    await asyncio.wait_for(close_started.wait(), timeout=MUST_HAPPEN_S)
     state = pool.status()[0]
     finish.cancel()
     await asyncio.gather(finish, return_exceptions=True)

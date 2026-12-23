@@ -7,6 +7,7 @@ import time
 
 import httpx
 import pytest
+from _waits import MUST_HAPPEN_S, until
 
 from scitex_genai.gateway._admission import (
     AdmissionController,
@@ -32,7 +33,9 @@ async def test_admission_is_observe_only_by_default() -> None:
 
     # Act
     first = await controller.acquire(CacheResidency.COLD)
-    second = await asyncio.wait_for(controller.acquire(CacheResidency.HOT), timeout=0.1)
+    second = await asyncio.wait_for(
+        controller.acquire(CacheResidency.HOT), timeout=MUST_HAPPEN_S
+    )
     snapshot = controller.snapshot()
     await second.release()
     await first.release()
@@ -65,10 +68,10 @@ async def test_known_hot_work_overtakes_queued_cold_work() -> None:
 
     # Act
     await blocker.release()
-    hot = await asyncio.wait_for(hot_task, timeout=0.1)
+    hot = await asyncio.wait_for(hot_task, timeout=MUST_HAPPEN_S)
     result = (cold_task.done(), controller.snapshot()["hot_overtakes"])
     await hot.release()
-    cold = await asyncio.wait_for(cold_task, timeout=0.1)
+    cold = await asyncio.wait_for(cold_task, timeout=MUST_HAPPEN_S)
     await cold.release()
 
     # Assert
@@ -94,10 +97,10 @@ async def test_aged_cold_work_receives_the_next_progressing_slot() -> None:
 
     # Act
     await blocker.release()
-    cold = await asyncio.wait_for(cold_task, timeout=0.1)
+    cold = await asyncio.wait_for(cold_task, timeout=MUST_HAPPEN_S)
     hot_was_waiting = hot_task.done() is False
     await cold.release()
-    hot = await asyncio.wait_for(hot_task, timeout=0.1)
+    hot = await asyncio.wait_for(hot_task, timeout=MUST_HAPPEN_S)
     await hot.release()
 
     # Assert
@@ -511,7 +514,7 @@ async def test_reproduces_stale_zero_token_ticket_blocking_sticky_224793_turn() 
     ) == (0, 224_793, True, "hot-work-in-flight", 0, False)
 
     await pool.release(stale_get, input_tokens=0, session_id="")
-    recovered = await asyncio.wait_for(continuation, 0.5)
+    recovered = await asyncio.wait_for(continuation, MUST_HAPPEN_S)
     await pool.release(
         recovered, input_tokens=224_793, session_id="cards", cold_prefill=True
     )
@@ -537,7 +540,7 @@ async def test_hung_metadata_cannot_block_sticky_224793_token_continuation(
     )
     pool.upstreams[0].token_capacity = 250_000
     pool.upstreams[1].token_capacity = 1_600_000
-    backend = InferenceBackend(pool, metadata_timeout_s=1.0)
+    backend = InferenceBackend(pool, metadata_timeout_s=MUST_HAPPEN_S)
     headers = {"X-SciTeX-Session-ID": "cards-session"}
     first = await backend.relay(
         "POST",
@@ -550,13 +553,13 @@ async def test_hung_metadata_cannot_block_sticky_224793_token_continuation(
     metadata = asyncio.create_task(
         backend.relay("GET", "/v1/models", body=None, headers={})
     )
-    metadata_started = await asyncio.to_thread(tp1.request_started.wait, 1.0)
+    metadata_started = await asyncio.to_thread(tp1.request_started.wait, MUST_HAPPEN_S)
     body = _body_with_estimated_tokens(224_793)
 
     # Act
     continuation = await asyncio.wait_for(
         backend.relay("POST", "/v1/chat/completions", body=body, headers=headers),
-        timeout=1.0,
+        timeout=MUST_HAPPEN_S,
     )
     _ = b"".join([chunk async for chunk in continuation.body])
     snapshot = await pool.observability_snapshot()
@@ -574,7 +577,7 @@ async def test_hung_metadata_cannot_block_sticky_224793_token_continuation(
     ) == (224_793 * 4, 0, 0, 0, True, False, "/v1/chat/completions")
 
     metadata_release.set()
-    metadata_reply = await asyncio.wait_for(metadata, timeout=1.0)
+    metadata_reply = await asyncio.wait_for(metadata, timeout=MUST_HAPPEN_S)
     _ = b"".join([chunk async for chunk in metadata_reply.body])
 
 
@@ -589,7 +592,9 @@ async def test_metadata_absolute_deadline_never_consumes_generation_slot(
         block_path="/v1/models",
     )
     pool = InferenceUpstreamPool.from_urls(upstream.url)
-    backend = InferenceBackend(pool, timeout_s=60.0, metadata_timeout_s=0.02)
+    backend = InferenceBackend(
+        pool, timeout_s=2 * MUST_HAPPEN_S, metadata_timeout_s=0.02
+    )
     started = time.monotonic()
 
     # Act
@@ -602,10 +607,11 @@ async def test_metadata_absolute_deadline_never_consumes_generation_slot(
     snapshot = await pool.observability_snapshot()
 
     # Assert: the independent wall-clock deadline wins over the generation
-    # timeout and cannot leave an admitted or queued ticket behind.
+    # timeout and cannot leave an admitted or queued ticket behind. Half of the
+    # generation timeout tells the two apart and leaves a busy machine room.
     assert (
         isinstance(error, UpstreamUnreachable),
-        elapsed < 1.0,
+        elapsed < MUST_HAPPEN_S,
         snapshot["admitted"],
         snapshot["queued"],
         pool.status()[0]["in_flight"],
@@ -633,13 +639,17 @@ async def test_legacy_non_addressable_ticket_is_reaped_on_caller_deadline(
             headers={},
         )
     )
-    request_started = await asyncio.to_thread(upstream.request_started.wait, 1.0)
+    request_started = await asyncio.to_thread(
+        upstream.request_started.wait, MUST_HAPPEN_S
+    )
 
     # Act: this is the client's 900-second deadline, compressed for the test.
+    # The upstream holds the request until the end of the test, so the wait can
+    # end only if the cleanup does not wait for the upstream.
     request.cancel()
     cancelled = None
     try:
-        await asyncio.wait_for(request, timeout=0.5)
+        await asyncio.wait_for(request, timeout=MUST_HAPPEN_S)
     except asyncio.CancelledError as exc:
         cancelled = exc
     snapshot = await pool.observability_snapshot()
@@ -674,7 +684,7 @@ async def test_actual_partial_cache_report_drives_next_relay_admission(
         cold_prefill_limit_per_upstream=1,
         cold_prefill_min_tokens=128_000,
     )
-    backend = InferenceBackend(pool)
+    backend = InferenceBackend(pool, health_probe_timeout_s=MUST_HAPPEN_S)
     body = b'{"model":"m","messages":[{"role":"user","content":"same"}]}'
     headers = {"X-SciTeX-Session-ID": "session"}
     first = await backend.relay(
@@ -699,11 +709,7 @@ async def test_actual_partial_cache_report_drives_next_relay_admission(
 
 
 async def _wait_for_pool_queue(pool: InferenceUpstreamPool, size: int) -> None:
-    for _ in range(100):
-        if pool.status()[0]["queued"] == size:
-            return
-        await asyncio.sleep(0)
-    raise AssertionError(f"pool queue did not reach {size}")
+    await until(lambda: pool.status()[0]["queued"] == size, f"a pool queue of {size}")
 
 
 @pytest.mark.asyncio
@@ -801,7 +807,7 @@ async def test_large_uncached_prefills_serialize_and_unknown_is_conservative() -
     blocked = unknown.done() is False
     await pool.release(hot, input_tokens=640_000, session_id="hot")
     await pool.release(first, input_tokens=677_000, session_id="cold")
-    admitted = await asyncio.wait_for(unknown, 1)
+    admitted = await asyncio.wait_for(unknown, MUST_HAPPEN_S)
     await pool.release(admitted, input_tokens=243_434, session_id="unknown")
 
     # Assert
@@ -913,11 +919,11 @@ async def test_aged_uncached_work_waits_for_all_non_cold_work_to_finish() -> Non
 
     # Act
     await pool.release(cold, input_tokens=200, session_id="cold")
-    next_priority = await asyncio.wait_for(priority, 1)
+    next_priority = await asyncio.wait_for(priority, MUST_HAPPEN_S)
     cold_waited = aged.done() is False
     await pool.release(blocker, input_tokens=1, session_id="blocker")
     await pool.release(next_priority, input_tokens=1, session_id="priority")
-    next_member = await asyncio.wait_for(aged, 1)
+    next_member = await asyncio.wait_for(aged, MUST_HAPPEN_S)
     await pool.release(next_member, input_tokens=200, session_id="aged")
 
     # Assert
@@ -1002,7 +1008,7 @@ async def test_single_large_cold_prefill_drains_then_makes_progress() -> None:
     await pool.release(backfill, input_tokens=144_000, session_id="backfill")
     remained_queued = large.done() is False
     await pool.release(hot, input_tokens=144_000, session_id="hot")
-    admitted = await asyncio.wait_for(large, 1)
+    admitted = await asyncio.wait_for(large, MUST_HAPPEN_S)
     await pool.release(admitted, input_tokens=1_590_000, session_id="large-cold")
 
     # Assert

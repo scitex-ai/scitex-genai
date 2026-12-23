@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import pytest
+from _waits import MUST_HAPPEN_S
 
 from scitex_genai.serve._guarded import EngineOpenError
 from scitex_genai.serve._run import EngineRunner
@@ -107,12 +108,12 @@ def test_an_open_engine_is_stopped_with_the_sidecar_beside_it(tmp_path: Path) ->
     site = _Site()
     runner = _runner(tmp_path, site, lambda: 401, engine=lambda method, url, key: 200)
     runner.start_sidecar()
-    site.sidecar_started.wait(timeout=5)
+    site.sidecar_started.wait(timeout=MUST_HAPPEN_S)
 
     # Act
     with contextlib.suppress(EngineOpenError):
         runner.run_once()
-    runner._sidecar_thread.join(timeout=5)
+    runner._sidecar_thread.join(timeout=MUST_HAPPEN_S)
 
     # Assert
     assert {name: proc.poll() for name, proc in site.started} == {
@@ -128,7 +129,7 @@ def test_the_reason_stands_in_the_sidecars_log(tmp_path: Path) -> None:
     # Act
     with contextlib.suppress(EngineOpenError):
         runner.run_forever()
-    runner._sidecar_thread.join(timeout=5)
+    runner._sidecar_thread.join(timeout=MUST_HAPPEN_S)
 
     # Assert
     assert "does not ask for its key" in Path(runner.launch.litellm_log).read_text()
@@ -188,7 +189,7 @@ def test_a_sidecar_that_refuses_after_a_5xx_is_fine(tmp_path: Path) -> None:
 
     # Act
     runner.start_sidecar()
-    refused.wait(timeout=5)
+    refused.wait(timeout=MUST_HAPPEN_S)
 
     # Assert
     assert site.last("litellm").poll() is None

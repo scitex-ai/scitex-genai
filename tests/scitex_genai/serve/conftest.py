@@ -13,6 +13,7 @@ import threading
 from collections.abc import Callable, Iterator
 
 import pytest
+from _waits import HOLD_S
 
 ENGINE_KEY = "k" * 64
 HANG = "hang"
@@ -72,7 +73,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.engine.seen.append(body)
         reply = self.engine.answer(body)
         if reply == HANG:
-            self.engine.closing.wait(timeout=30)
+            self.engine.closing.wait(timeout=HOLD_S)
         elif reply == DRIP:
             self._drip()
         elif isinstance(reply, tuple):

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from _waits import MUST_HAPPEN_S
 
 pytest.importorskip("fastapi")
 
@@ -409,7 +410,7 @@ def test_backend_timeout_env_override() -> None:
         env=child_env,
         capture_output=True,
         text=True,
-        timeout=7,
+        timeout=MUST_HAPPEN_S,
         check=False,
     )
     # Assert

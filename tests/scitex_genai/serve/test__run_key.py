@@ -9,6 +9,7 @@ import contextlib
 from pathlib import Path
 
 import pytest
+from _waits import MUST_HAPPEN_S
 
 from scitex_genai._key_file import KeyFileError
 from scitex_genai.serve._engine_key import GUARD_DIR, SIDECAR_KEY_ENV
@@ -21,6 +22,7 @@ from .test__run import (
     SIDECAR_KEY,
     _asks_for_its_key,
     _launch,
+    _Lifetimes,
     _runner,
     _sglang_launch,
     _Spawner,
@@ -54,7 +56,7 @@ def test_the_sidecar_gets_both_keys_and_nothing_else_new(tmp_path: Path):
     runner, _ = _runner(tmp_path, spawner, stop_after_starts=0)
 
     # Act
-    runner.start_sidecar().join(timeout=5)
+    runner.start_sidecar().join(timeout=MUST_HAPPEN_S)
     env = spawner.calls[0][1]
 
     # Assert
@@ -66,14 +68,16 @@ def test_the_sidecar_gets_both_keys_and_nothing_else_new(tmp_path: Path):
 
 def test_the_tunnel_does_not_get_the_key(tmp_path: Path):
     # Arrange
-    spawner = _Spawner()
-    runner, _ = _runner(tmp_path, spawner, stop_after_starts=0)
+    spawner = _Lifetimes()
+    runner, _ = _runner(tmp_path, spawner, stop_after_starts=99)
 
     # Act
-    runner.start_tunnel().join(timeout=5)
+    runner.run_once()
+    runner.stop()
+    tunnels = [call for call in spawner.calls if call[0][0] == "ssh"]
 
     # Assert
-    assert KEY not in str(spawner.calls)
+    assert (len(tunnels), KEY in str(tunnels)) == (1, False)
 
 
 def test_no_command_line_ever_holds_the_key(tmp_path: Path):
