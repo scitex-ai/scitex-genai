@@ -244,23 +244,22 @@ async def test_with_a_missing_key_file_nothing_reaches_the_engine(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("content", "expected"),
+    ("file_name", "expected"),
     [
-        ("engine-key-1", (True, "responded")),
-        ("another-key", (False, "http_status_401")),
-        (None, (False, "EngineKeyUnusable")),
+        ("right.key", (True, "responded")),
+        ("wrong.key", (False, "http_status_401")),
+        ("missing.key", (False, "EngineKeyUnusable")),
     ],
     ids=["right_key", "wrong_key", "no_file"],
 )
 async def test_the_health_probe_shows_whether_the_key_opens_the_engine(
-    upstream_factory, tmp_path, content, expected
+    upstream_factory, tmp_path, file_name, expected
 ) -> None:
     # Arrange
     engine = upstream_factory(required_key="engine-key-1")
-    path = tmp_path / "probe.key"
-    if content is not None:
-        path.write_text(content)
-    backend = _backend(("a", engine.url, path))
+    (tmp_path / "right.key").write_text("engine-key-1")
+    (tmp_path / "wrong.key").write_text("another-key")
+    backend = _backend(("a", engine.url, tmp_path / file_name))
     # Act
     observed = (await backend.probe_upstreams())[0]
     # Assert
@@ -298,16 +297,19 @@ async def test_each_engine_gets_only_its_own_key(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["/v1/messages", "/v1/models"])
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [("POST", "/v1/messages", BODY), ("GET", "/v1/models", None)],
+    ids=["request", "model_list"],
+)
 async def test_a_caller_is_not_told_that_its_own_key_is_wrong(
-    upstream_factory, tmp_path, path
+    upstream_factory, tmp_path, method, path, body
 ) -> None:
     # Arrange
     engine = upstream_factory(required_key="engine-key-1")
     wrong = tmp_path / "wrong.key"
     wrong.write_text("another-key")
     backend = _backend(("a", engine.url, wrong))
-    method, body = ("POST", BODY) if path == "/v1/messages" else ("GET", None)
     # Act
     reply = await backend.relay(method, path, body=body, headers=CALLER)
     # Assert
