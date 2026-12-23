@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The inference gateway works on Python 3.10 again, which the package promises. Model
+  lists and the other read-only addresses failed there, and a request whose waiting time
+  ran out got an internal error instead of its answer.
 - A client that left while the gateway asked the engine for its metrics could leave
   "Task exception was never retrieved" in the log, and an old observation for the next
   request.

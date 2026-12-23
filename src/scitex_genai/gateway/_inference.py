@@ -1411,7 +1411,7 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
                             )
                         else:
                             await self._admission.wait()
-                    except TimeoutError:
+                    except asyncio.TimeoutError:
                         pass
             finally:
                 if queued and ticket in waiters:
@@ -1832,7 +1832,7 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
                     raise InferenceMemberQuiesceTimeout(state)
                 try:
                     await asyncio.wait_for(self._admission.wait(), remaining)
-                except TimeoutError:
+                except asyncio.TimeoutError:
                     state = self._member_state_locked(member)
                     if not state.empty:
                         raise InferenceMemberQuiesceTimeout(state) from None
@@ -1896,7 +1896,7 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
                     raise InferenceDrainTimeout(state)
                 try:
                     await asyncio.wait_for(self._admission.wait(), remaining)
-                except TimeoutError:
+                except asyncio.TimeoutError:
                     state = self._drain_state_locked()
                     if not state.empty:
                         raise InferenceDrainTimeout(state) from None
@@ -3495,17 +3495,19 @@ class InferenceBackend:
         for upstream in candidates:
             started = time.monotonic()
             try:
-                async with asyncio.timeout_at(deadline):
-                    client = self.http.client_for(upstream.base_url)
-                    response = await client.request(
+                # One limit for the whole answer, body included, and for all members together.
+                response = await asyncio.wait_for(
+                    self.http.client_for(upstream.base_url).request(
                         method,
                         upstream.base_url + (upstream_path or path),
                         content=body,
                         headers=_headers_for(upstream, forwarded),
                         timeout=self.metadata_timeout_s,
-                    )
-                    content = await response.aread()
-            except (TimeoutError, httpx.TransportError) as exc:
+                    ),
+                    deadline - asyncio.get_running_loop().time(),
+                )
+                content = response.content
+            except (asyncio.TimeoutError, httpx.TransportError) as exc:
                 failures.append(f"{upstream.alias} ({type(exc).__name__})")
                 self._note(
                     f"[relay-control] -> {upstream.alias} {method} {path} "
@@ -3564,7 +3566,7 @@ class InferenceBackend:
             else:
                 try:
                     await asyncio.wait_for(stop.wait(), timeout=0.05)
-                except TimeoutError:
+                except asyncio.TimeoutError:
                     pass
 
     async def _acquire_while_connected(
