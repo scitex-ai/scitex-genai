@@ -103,6 +103,7 @@ dev = [
     "jsonschema>=4.0",
     "pytest>=7.0.0",
     "pytest-asyncio",
+    "coverage>=7.10",
     "pytest-cov>=4.0.0",
     "pytest-xdist>=3.0.0",
     "pytest-timeout",
@@ -173,6 +174,8 @@ markers = [
 parallel = true
 source = ["scitex_genai"]
 concurrency = ["multiprocessing", "thread"]
+# Measure the child interpreters that tests start (coverage >= 7.10).
+patch = ["subprocess"]
 
 [tool.ruff]
 line-length = 88
