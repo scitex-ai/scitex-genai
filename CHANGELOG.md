@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scitex_genai.serve` asks a new engine a few routes without its key before the tunnel
   opens, and stops the engine if one of them answers. Engines write no core dumps.
 
+## [0.2.5] - 2026-12-23
+
+### Added
+
 - Gateway: an entry of `gateway.inference_upstreams` can name an `api_key_file`.
   The gateway sends that key to that engine instead of the caller's credentials,
   in every request it makes to it, its own health and metrics probes included.
