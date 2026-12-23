@@ -14,12 +14,13 @@ from scitex_genai._key_file import KeyFileError
 from scitex_genai.serve._engine_key import GUARD_DIR, SIDECAR_KEY_ENV
 from scitex_genai.serve._guarded import EngineOpenError
 from scitex_genai.serve._run import EngineRunner
+from scitex_genai.serve._sidecar_key import MASTER_KEY_ENV
 
 from .test__run import (
     KEY,
+    SIDECAR_KEY,
     _asks_for_its_key,
     _launch,
-    _Proc,
     _runner,
     _sglang_launch,
     _Spawner,
@@ -28,20 +29,6 @@ from .test__run import (
 
 def _open_to_everybody(method: str, url: str, key: str | None) -> int:
     return 200
-
-
-class _LivingSpawner(_Spawner):
-    """Hands out processes that live until they are ended, and keeps them."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.procs: list[tuple[str, _Proc]] = []
-
-    def __call__(self, argv, stdout, stderr, env):
-        self.calls.append((list(argv), dict(env)))
-        proc = _Proc(10**6)
-        self.procs.append((Path(argv[0]).name, proc))
-        return proc
 
 
 def _engine_env(spawner: _Spawner) -> dict[str, str]:
@@ -61,7 +48,7 @@ def test_vllm_gets_the_key_and_the_guard_in_its_environment(tmp_path: Path):
     assert (env["VLLM_API_KEY"], env["PYTHONPATH"]) == (KEY, str(GUARD_DIR))
 
 
-def test_the_sidecar_gets_the_key_and_nothing_else_new(tmp_path: Path):
+def test_the_sidecar_gets_both_keys_and_nothing_else_new(tmp_path: Path):
     # Arrange
     spawner = _Spawner()
     runner, _ = _runner(tmp_path, spawner, stop_after_starts=0)
@@ -72,7 +59,8 @@ def test_the_sidecar_gets_the_key_and_nothing_else_new(tmp_path: Path):
 
     # Assert
     assert {k: v for k, v in env.items() if runner.launch.env.get(k) != v} == {
-        SIDECAR_KEY_ENV: KEY
+        SIDECAR_KEY_ENV: KEY,
+        MASTER_KEY_ENV: SIDECAR_KEY,
     }
 
 
@@ -95,9 +83,10 @@ def test_no_command_line_ever_holds_the_key(tmp_path: Path):
 
     # Act
     runner.run_forever()
+    argvs = str([argv for argv, _ in spawner.calls])
 
     # Assert
-    assert KEY not in str([argv for argv, _ in spawner.calls])
+    assert (KEY in argvs, SIDECAR_KEY in argvs) == (False, False)
 
 
 def test_sglang_does_not_get_the_key_in_its_environment(tmp_path: Path):
@@ -180,23 +169,6 @@ def test_an_open_engine_is_not_started_again(tmp_path: Path):
 
     # Assert
     assert runner.engine_starts == 1
-
-
-def test_an_open_engine_is_stopped_with_everything_beside_it(tmp_path: Path):
-    # Arrange
-    spawner = _LivingSpawner()
-    runner, _ = _runner(tmp_path, spawner, http_status=_open_to_everybody)
-    runner.start_sidecar().join(timeout=5)
-
-    # Act
-    with contextlib.suppress(EngineOpenError):
-        runner.run_once()
-
-    # Assert
-    assert {name: proc.alive_polls for name, proc in spawner.procs} == {
-        "litellm": 0,
-        "vllm": 0,
-    }
 
 
 def test_the_reason_stands_in_the_engine_log(tmp_path: Path):

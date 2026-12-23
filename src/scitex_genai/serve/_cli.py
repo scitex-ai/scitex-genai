@@ -80,6 +80,7 @@ def describe(launch: Launch) -> str:
             f"litellm: {shlex.join(launch.litellm_argv)}",
             f"tunnel:  {shlex.join(launch.tunnel_argv)}",
             f"key:     {launch.api_key_file}",
+            f"sidecar: {launch.litellm_url}, key {launch.litellm_key_file}",
             f"logs:    {launch.engine_log} {launch.litellm_log} {launch.tunnel_log}",
         ]
     )

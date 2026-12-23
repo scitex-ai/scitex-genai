@@ -30,7 +30,7 @@ def _settings(srun: Path | None = Path("/apps/slurm/latest/bin/srun")) -> ServeS
         litellm_bin=Path("/scratch/site/me/vllm-venv/bin/litellm"),
         bastion="bastion.example.org",
         bastion_user="me",
-        litellm_master_key="sk-local",
+        litellm_master_key_file=Path("/keys/litellm.key"),
         serve_bin=Path("/scratch/site/me/vllm-venv/bin/scitex-genai-serve"),
         srun_bin=srun,
     )

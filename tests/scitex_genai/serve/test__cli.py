@@ -14,7 +14,7 @@ SETTINGS = (
     "  cache_root: {base}/cache\n"
     "  bastion: bastion.example.org\n"
     "  bastion_user: me\n"
-    "  litellm_master_key: sk-local\n"
+    "  litellm_master_key_file: /keys/litellm.key\n"
 )
 CONF = (
     "MODEL_PATH=/weights/model-a\n"

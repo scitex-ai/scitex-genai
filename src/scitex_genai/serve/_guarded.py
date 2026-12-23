@@ -1,4 +1,8 @@
-"""Does the engine that just came up really ask for its key? Asked before anybody else can reach it."""
+"""Do the engine and its sidecar really ask for their keys?
+
+The engine is asked before anybody else can reach it; the sidecar as soon as it answers, because it passes requests
+on with the engine's key.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +17,9 @@ ASKED = (
     ("POST", "/invocations"),
     ("POST", "/generate"),
 )
+#: The sidecar has both of these routes, so only a refusal will do.
+SIDECAR_ASKED = (("GET", "/v1/models"), ("POST", "/v1/chat/completions"))
+REFUSED = frozenset({401, 403})
 #: Refused, or no such route.
 CLOSED = frozenset({401, 403, 404, 405})
 #: ``(method, url, key or None) -> status``; 0 when there was no answer.
@@ -20,7 +27,7 @@ HttpStatus = Callable[[str, str, "str | None"], int]
 
 
 class EngineOpenError(RuntimeError):
-    """The engine came up but does not ask for its key; it has been stopped."""
+    """The engine or its sidecar does not ask for its key; everything has been stopped."""
 
 
 def http_status(method: str, url: str, key: str | None, timeout_s: float = 30.0) -> int:
@@ -71,3 +78,24 @@ def what_is_wrong(
     if code != 200:
         return f"GET /v1/models with the key gave {code or 'no answer'}, expected 200"
     return ""
+
+
+#: What a sidecar said when it was asked without a key.
+SILENT = "silent"  # no answer: not up yet, or gone
+UNSETTLED = "unsettled"  # a 5xx: up, but it has not said yet whether it refuses
+CLOSED_TO_ALL = "closed"
+OPEN = "open"
+
+
+def ask_sidecar(base_url: str, status: HttpStatus = http_status) -> tuple[str, str]:
+    """One round of questions without a key: a state from above, and the answer that decided it."""
+    for method, path in SIDECAR_ASKED:
+        code = status(method, base_url + path, None)
+        said = f"{method} {path} without a key gave {code}, expected 401"
+        if code == 0:
+            return SILENT, ""
+        if code >= 500:
+            return UNSETTLED, said
+        if code not in REFUSED:
+            return OPEN, said
+    return CLOSED_TO_ALL, ""

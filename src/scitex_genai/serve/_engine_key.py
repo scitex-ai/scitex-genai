@@ -10,11 +10,11 @@ from __future__ import annotations
 import json
 import os
 import resource
-import secrets
 from collections.abc import Mapping
 from pathlib import Path
 
 from .._key_file import KeyFileError, read_key
+from ._private_files import write_private
 
 SETTING = "API_KEY_FILE"
 MIN_KEY_LENGTH = 32
@@ -54,16 +54,16 @@ def refuse_own_settings(
         )
 
 
-def read_private_key(path: Path) -> str:
-    """The engine's key; refuses a file that others can read, and a key too short to be one."""
-    key = read_key(path, name=SETTING)
+def read_private_key(path: Path, *, name: str = SETTING) -> str:
+    """The key in ``path``; refuses a file that others can read, and a key too short to be one."""
+    key = read_key(path, name=name)
     if os.stat(path).st_mode & 0o077:
         raise KeyFileError(
-            f"{SETTING} {path} can be read by other users; run: chmod 600 {path}"
+            f"{name} {path} can be read by other users; run: chmod 600 {path}"
         )
     if len(key) < MIN_KEY_LENGTH:
         raise KeyFileError(
-            f"{SETTING} {path} holds a key shorter than {MIN_KEY_LENGTH} characters"
+            f"{name} {path} holds a key shorter than {MIN_KEY_LENGTH} characters"
         )
     return key
 
@@ -80,15 +80,11 @@ def vllm_env(env: Mapping[str, str], key: str) -> dict[str, str]:
 
 def write_sglang_config(path: Path, engine: str, key: str) -> None:
     """SGLang's ``--config`` file with the key; at no moment can another user read it."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fresh = path.with_name(f"{path.name}.{secrets.token_hex(4)}")
-    descriptor = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w") as handle:
-        handle.write(
-            f"# Written by scitex-genai serve for engine {engine}; do not edit.\n"
-            f"api-key: {json.dumps(key)}\n"
-        )
-    os.replace(fresh, path)
+    write_private(
+        path,
+        f"# Written by scitex-genai serve for engine {engine}; do not edit.\n"
+        f"api-key: {json.dumps(key)}\n",
+    )
 
 
 def no_core_dumps() -> None:

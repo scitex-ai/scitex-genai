@@ -32,6 +32,7 @@ from ._conf import EngineConf
 from ._engine_key import SIDECAR_KEY_ENV, missing_key_file
 from ._log_content import refuse_content_in_log
 from ._settings import ServeSettings
+from ._sidecar_key import MASTER_KEY_ENV
 
 LOCAL = "127.0.0.1"
 CACHE_SUBDIRS = {
@@ -64,8 +65,9 @@ class Launch:
     redirected there); ``tunnel_env`` is the UNCHANGED caller environment,
     because ssh needs the real HOME for its keys and known_hosts.
 
-    The key itself is NOT in here, only the name of its file: ``_run`` reads it
-    when it starts, so printing or logging a launch shows no secret.
+    The keys of the engine and of the sidecar are NOT in here, only the names of
+    their files: ``_run`` reads them when it starts, so printing or logging a
+    launch shows no secret.
     """
 
     key: str
@@ -88,6 +90,9 @@ class Launch:
     api_key_file: Path | None = None
     #: SGLang only: the private settings file ``_run`` writes the key into.
     engine_config_path: Path | None = None
+    #: The sidecar: the file with its key, and where this machine reaches it.
+    litellm_key_file: Path | None = None
+    litellm_url: str = ""
 
     @property
     def vllm_argv(self) -> tuple[str, ...]:
@@ -366,8 +371,16 @@ def litellm_config_text(settings: ServeSettings, conf: EngineConf) -> str:
         "  set_verbose: false\n"
         "\n"
         "general_settings:\n"
-        f'  master_key: "{settings.litellm_master_key}"\n'
+        f"  master_key: os.environ/{MASTER_KEY_ENV}\n"
     )
+
+
+def litellm_url(settings: ServeSettings, conf: EngineConf) -> str:
+    """Where this machine reaches the sidecar; an address for "every interface" is asked on loopback."""
+    host = {"0.0.0.0": LOCAL, "::": "::1"}.get(
+        settings.litellm_host, settings.litellm_host
+    )
+    return f"http://{f'[{host}]' if ':' in host else host}:{conf.litellm_port}"
 
 
 def litellm_argv(
@@ -378,7 +391,7 @@ def litellm_argv(
         "--config",
         str(config_path),
         "--host",
-        "0.0.0.0",
+        settings.litellm_host,
         "--port",
         str(conf.litellm_port),
     )
@@ -452,6 +465,8 @@ def render(
         health_url=f"http://{LOCAL}:{conf.vllm_port}/health",
         writable_dirs=_sglang_writable_dirs(conf, env),
         api_key_file=conf.api_key_file,
+        litellm_key_file=settings.litellm_master_key_file,
+        litellm_url=litellm_url(settings, conf),
         engine_config_path=(
             engine_config_path(settings, conf) if conf.engine == "sglang" else None
         ),

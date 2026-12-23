@@ -36,7 +36,7 @@ SETTINGS = ServeSettings(
     litellm_bin=Path("/venv/bin/litellm"),
     bastion="bastion.example.org",
     bastion_user="me",
-    litellm_master_key="sk-local",
+    litellm_master_key_file=Path("/keys/litellm.key"),
 )
 
 

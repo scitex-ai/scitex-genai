@@ -17,8 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   3. add `API_KEY_FILE=~/.scitex/genai/<key>.key` to the engine's conf.
 
   Without that line `scitex-genai-serve` stops at the start and prints these steps.
-  Clients that call an engine's port directly send `Authorization: Bearer <key>`;
-  clients of the sidecar change nothing.
+  Clients that call an engine's port directly send `Authorization: Bearer <key>`.
+- The LiteLLM sidecar of `scitex_genai.serve` follows the same rules. Its key comes
+  from a file: set `serve.litellm_master_key_file`, remove `serve.litellm_master_key`
+  and `SCITEX_SERVE_LITELLM_MASTER_KEY` (both are refused, with these steps), and give
+  its clients the new key.
+- The sidecar listens on the new setting `serve.litellm_host`, default `127.0.0.1`. A
+  tunnel or client that reaches the sidecar through another host (for example a login
+  node) needs it set to an address that host can reach; with the default it stops
+  working.
 - `scitex_genai.serve` refuses vLLM settings that write what users ask, or what the
   model answers, into the engine's log, unless the conf has `ALLOW_CONTENT_IN_LOG=1`.
 
@@ -27,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scitex_genai.serve` asks a new engine a few routes without its key before the tunnel
   opens, and stops the engine if one of them answers. The tunnel now closes when the
   engine exits and opens again after the next check. Engines write no core dumps.
+- `scitex_genai.serve` asks the sidecar without a key after each of its starts, and
+  ends the run if it answers. The log files of engine, sidecar and tunnel are
+  readable by their owner only.
 
 ## [0.2.5] - 2026-12-23
 

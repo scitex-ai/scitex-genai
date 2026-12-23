@@ -18,6 +18,7 @@ from scitex_genai.serve._run import EngineRunner
 from scitex_genai.serve._settings import ServeSettings
 
 KEY = "k" * 64
+SIDECAR_KEY = "s" * 64
 
 
 class _Proc:
@@ -104,9 +105,9 @@ def _asks_for_its_key(method: str, url: str, key: str | None) -> int:
     return {None: 401, KEY: 200}.get(key, 401)
 
 
-def _key_file(tmp_path: Path) -> Path:
-    path = tmp_path / "engine.key"
-    path.write_text(KEY + "\n")
+def _key_file(tmp_path: Path, name: str = "engine.key", key: str = KEY) -> Path:
+    path = tmp_path / name
+    path.write_text(key + "\n")
     path.chmod(0o600)
     return path
 
@@ -120,7 +121,7 @@ def _launch(tmp_path: Path):
         litellm_bin=tmp_path / "venv" / "bin" / "litellm",
         bastion="bastion.example.org",
         bastion_user="me",
-        litellm_master_key="sk-local",
+        litellm_master_key_file=_key_file(tmp_path, "litellm.key", SIDECAR_KEY),
     )
     conf = EngineConf(
         key="model-a",
@@ -146,7 +147,7 @@ def _sglang_launch(tmp_path: Path):
         litellm_bin=tmp_path / "venv" / "bin" / "litellm",
         bastion="bastion.example.org",
         bastion_user="me",
-        litellm_master_key="sk-local",
+        litellm_master_key_file=_key_file(tmp_path, "litellm.key", SIDECAR_KEY),
     )
     conf = EngineConf(
         key="model-sglang",

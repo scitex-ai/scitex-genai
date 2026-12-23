@@ -2,11 +2,12 @@
 
 Everything an engine launch needs that is about the SITE rather than the
 MODEL -- the scratch base, the log directory, the node-local cache root, the
-vLLM and LiteLLM binaries, the bastion the reverse tunnel climbs, the LiteLLM
-primary key -- lives here, read through scitex-config (direct -> file ->
-environment -> default), and never in the package. Unlike the gateway there
-are no usable defaults for the base or the bastion, so a missing section is
-an error that names the file, not a silent launch into the wrong place.
+vLLM and LiteLLM binaries, the bastion the reverse tunnel climbs, the file with
+the sidecar's key (never the key, see ``_sidecar_key``) -- lives here, read
+through scitex-config (direct -> file -> environment -> default), and never in
+the package. Unlike the gateway there are no usable defaults for the base or the
+bastion, so a missing section is an error that names the file, not a silent
+launch into the wrong place.
 
     # ~/.scitex/genai/config.yaml
     serve:
@@ -19,7 +20,8 @@ an error that names the file, not a silent launch into the wrong place.
       bastion: bastion.example.org           # the -R target
       bastion_user: me
       proxy_command: "~/bin/cloudflared access ssh --hostname bastion.example.org"  # optional
-      litellm_master_key: sk-local           # or SCITEX_SERVE_LITELLM_MASTER_KEY
+      litellm_master_key_file: ~/.scitex/genai/litellm.key   # clients of the sidecar send this key
+      litellm_host: 127.0.0.1                # where the sidecar listens; this is the default
       serve_bin: /scratch/.../vllm-venv/bin/scitex-genai-serve   # default: beside vllm_bin
       srun_bin: /apps/slurm/latest/bin/srun  # optional; pin it when srun is not on the batch PATH
 """
@@ -32,7 +34,10 @@ from pathlib import Path
 
 from scitex_config import ScitexConfig
 
+from .._key_file import check_key_file
 from ..gateway._settings import default_config_path
+from ._sidecar_key import SETTING as KEY_SETTING
+from ._sidecar_key import sidecar_key_steps
 
 SECTION = "serve"
 
@@ -48,8 +53,10 @@ class ServeSettings:
     litellm_bin: Path
     bastion: str
     bastion_user: str
-    litellm_master_key: str
+    #: The file with the key the sidecar's clients send.
+    litellm_master_key_file: Path
     apptainer_bin: Path = Path("/usr/bin/apptainer")
+    litellm_host: str = "127.0.0.1"
     cuda_home: Path | None = None
     proxy_command: str = ""
     serve_bin: Path | None = None
@@ -82,7 +89,11 @@ class ServeSettings:
             object.__setattr__(
                 self, "serve_bin", Path(self.vllm_bin).parent / "scitex-genai-serve"
             )
-        for name in ("bastion", "bastion_user", "litellm_master_key"):
+        key_file = check_key_file(self.litellm_master_key_file, name=KEY_SETTING)
+        if not key_file:
+            raise ValueError(f"{KEY_SETTING} is required")
+        object.__setattr__(self, "litellm_master_key_file", Path(key_file))
+        for name in ("bastion", "bastion_user", "litellm_host"):
             value = getattr(self, name)
             if not value or any(ch.isspace() for ch in value):
                 raise ValueError(f"serve.{name} must be one non-empty token")
@@ -104,6 +115,10 @@ def load_serve_settings(config_path: Path | str | None = None) -> ServeSettings:
     if base is None:
         raise ValueError(f"{path}: `{SECTION}.base` is required")
     base_path = Path(str(base))
+    given_directly = get("litellm_master_key") is not None
+    key_file = get("litellm_master_key_file")
+    if given_directly or not key_file:
+        raise ValueError(sidecar_key_steps(str(path), given_directly=given_directly))
     return ServeSettings(
         base=base_path,
         logs=Path(str(get("logs", base_path / "serve-logs"))),
@@ -114,7 +129,8 @@ def load_serve_settings(config_path: Path | str | None = None) -> ServeSettings:
         ),
         bastion=str(get("bastion") or ""),
         bastion_user=str(get("bastion_user", getpass.getuser())),
-        litellm_master_key=str(get("litellm_master_key") or ""),
+        litellm_master_key_file=Path(str(key_file)),
+        litellm_host=str(get("litellm_host", "127.0.0.1")),
         apptainer_bin=Path(str(get("apptainer_bin", "/usr/bin/apptainer"))),
         cuda_home=Path(str(get("cuda_home"))) if get("cuda_home") else None,
         proxy_command=str(get("proxy_command", "") or ""),

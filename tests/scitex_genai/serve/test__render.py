@@ -22,7 +22,7 @@ SETTINGS = ServeSettings(
     litellm_bin=Path("/scratch/site/me/vllm-venv/bin/litellm"),
     bastion="bastion.example.org",
     bastion_user="me",
-    litellm_master_key="sk-local",
+    litellm_master_key_file=Path("/keys/litellm.key"),
     cuda_home=Path("/apps/cuda"),
     proxy_command="/home/me/bin/cloudflared access ssh --hostname bastion.example.org",
 )
@@ -344,8 +344,7 @@ def test_sglang_preserves_operator_metric_labels_but_reserves_generation():
 
     # Assert
     assert value == (
-        '{"cluster":"hpc",'
-        '"scitex_engine_generation":"__SCITEX_ENGINE_GENERATION__"}'
+        '{"cluster":"hpc","scitex_engine_generation":"__SCITEX_ENGINE_GENERATION__"}'
     )
 
 
@@ -801,7 +800,7 @@ def test_litellm_config_points_every_entry_at_vllm():
     assert bases == {"http://127.0.0.1:8768/v1"}
 
 
-def test_litellm_config_carries_the_master_key():
+def test_litellm_config_only_names_the_variable_with_the_sidecars_key():
     # Arrange
     text = render(SETTINGS, CONF, BASE_ENV).litellm_config_text
 
@@ -809,7 +808,7 @@ def test_litellm_config_carries_the_master_key():
     key = yaml.safe_load(text)["general_settings"]["master_key"]
 
     # Assert
-    assert key == "sk-local"
+    assert key == "os.environ/SCITEX_GENAI_SIDECAR_KEY"
 
 
 def test_litellm_config_lands_under_base_named_by_key():
@@ -868,7 +867,7 @@ def test_tunnel_omits_the_proxy_command_when_not_configured():
         litellm_bin=SETTINGS.litellm_bin,
         bastion=SETTINGS.bastion,
         bastion_user=SETTINGS.bastion_user,
-        litellm_master_key=SETTINGS.litellm_master_key,
+        litellm_master_key_file=SETTINGS.litellm_master_key_file,
     )
 
     # Act

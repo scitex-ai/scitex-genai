@@ -44,8 +44,6 @@ health check, `GET /health`, stays open. Set it up in this order:
    ```
 
 Clients that call the engine's own port send `Authorization: Bearer <key>`.
-Clients of the LiteLLM sidecar change nothing: the sidecar has the key, and asks
-its clients for `serve.litellm_master_key` as before.
 
 How the key travels: vLLM and the sidecar get it in their environment, SGLang
 in a settings file only the owner can read (`<base>/engine-<key>.yaml`). It is
@@ -56,6 +54,8 @@ starts; after a change, start the launcher again.
 vLLM's own check covers `/v1/...` only, so the launcher adds a small middleware
 that asks on every other route as well, and turns the interactive API pages off.
 SGLang's own check is used; its probe routes, `/metrics` among them, stay open.
+The way SGLang takes the key was read in its current source; for any other
+version, the check after the start decides.
 
 Before the tunnel opens, the launcher asks a few routes without the key. If one
 of them answers, it stops the engine and ends with an error, whatever the
@@ -66,6 +66,44 @@ checked engine runs: it closes when the engine exits and opens again after the
 next check. On the engine's own machine, other users can reach the port during
 the seconds between the start of the engine and the end of the check.
 
+## The sidecar follows the same rules
+
+The LiteLLM sidecar passes requests on with the engine's key, so it has a key of
+its own, which its clients send. Set it up once for all engines of a site:
+
+1. Make the key file on the machine that runs the sidecar, with the same
+   command as above, for example as `~/.scitex/genai/litellm.key`. The same
+   rules hold: readable by its owner only, one key of at least 32 characters.
+
+2. Name it in `~/.scitex/genai/config.yaml`:
+
+   ```yaml
+   serve:
+     litellm_master_key_file: ~/.scitex/genai/litellm.key
+     litellm_host: 127.0.0.1   # the default
+   ```
+
+3. Remove `serve.litellm_master_key` from the config and
+   `SCITEX_SERVE_LITELLM_MASTER_KEY` from the environment. The launcher refuses
+   both, because a key comes only from a file. To name the file in the
+   environment, set `SCITEX_SERVE_LITELLM_MASTER_KEY_FILE`.
+
+4. Give the clients of the sidecar the new key.
+
+The sidecar listens on `serve.litellm_host`, by default on its own machine only.
+A tunnel or a client that reaches the sidecar through another host, for example
+a login node, needs `serve.litellm_host` set to an address that this host can
+reach; with the default it stops working.
+
+The generated `<base>/litellm-<key>.yaml` names variables, not keys. The keys go
+into the sidecar's environment when it starts.
+
+After every start of the sidecar, restarts included, the launcher asks it for
+`/v1/models` and `/v1/chat/completions` without a key. While it does not answer,
+nothing waits for it. If it answers with anything but a refusal, the launcher
+stops the engine, the sidecar and the tunnel, and ends with an error. A sidecar
+that gives only server errors (5xx) for a minute counts as open.
+
 ## What stays out of the engine's log
 
 With default settings vLLM logs the parameters of a request, not its text. The
@@ -75,7 +113,8 @@ decoding (after a failed step vLLM writes the guessed tokens to its log). To
 accept one of them for an engine, add `ALLOW_CONTENT_IN_LOG=1` to its conf.
 These rules cover vLLM; SGLang's logging options are not checked.
 
-Engines write no core dumps: a dump would hold prompts and replies.
+Engines write no core dumps: a dump would hold prompts and replies. Only the
+owner can read the log files of the engine, the sidecar and the tunnel.
 
 ## Session-aware SGLang caching
 

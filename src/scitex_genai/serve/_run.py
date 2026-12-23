@@ -16,8 +16,22 @@ through the tunnel, so with a tunnel that outlived the engine it could send
 requests to a restarted one before the check. The tunnel is back within
 ``tunnel_retry_s``, which is short beside the start of an engine.
 
-The key is read from its file in ``prepare`` and handed over when a process
-starts (``_engine_key``). A changed key needs a restart of the runner.
+The sidecar passes requests on with the engine's key, so it is asked too, by
+its own rule. The thread that starts it asks it without a key, about once a
+second, from every start on, restarts included:
+
+- No answer: not up yet. There is nothing to reach, so nothing waits for it,
+  neither the engine nor the tunnel (which does not lead to the sidecar), and
+  there is no limit to this.
+- Refused on every route asked: fine, until its next start.
+- An answer that is no refusal: the run ends as for an open engine. Engine,
+  sidecar and tunnel are stopped, and the runner raises ``EngineOpenError``.
+- A 5xx says nothing yet. The sidecar has ``SIDECAR_SETTLE_S`` from its first
+  one to refuse; after that it counts as open.
+
+The keys are read from their files in ``prepare`` and handed over when a
+process starts (``_engine_key``, ``_sidecar_key``). A changed key needs a
+restart of the runner. The logs are readable by their owner only.
 
 Process creation, sleeping and the clock are injected so the loops can be
 driven in tests with hand-written doubles on real temporary directories.
@@ -25,6 +39,7 @@ driven in tests with hand-written doubles on real temporary directories.
 
 from __future__ import annotations
 
+import os
 import secrets
 import subprocess
 import threading
@@ -43,17 +58,32 @@ from ._engine_key import (
     vllm_env,
     write_sglang_config,
 )
-from ._guarded import EngineOpenError, HttpStatus, http_status, what_is_wrong
+from ._guarded import (
+    CLOSED_TO_ALL,
+    OPEN,
+    UNSETTLED,
+    EngineOpenError,
+    HttpStatus,
+    ask_sidecar,
+    http_status,
+    what_is_wrong,
+)
+from ._private_files import open_private_log, write_private
 from ._ready import READY, Readiness, probe_health, wait_ready
 from ._render import CACHE_SUBDIRS, SGLANG_ENGINE_GENERATION_PLACEHOLDER, Launch
+from ._sidecar_key import MASTER_KEY_ENV
+from ._sidecar_key import SETTING as SIDECAR_KEY_SETTING
 
 
 def _log_message(message: str) -> None:
     """Default engine log line: prefix-free stdout via scitex-logging."""
     slogging.getPlainConsole(__name__).emit(message)
 
+
 #: How long a process gets to end after SIGTERM before it is killed.
 STOP_GRACE_S = 60.0
+#: How long a sidecar may answer 5xx before that counts as not refusing.
+SIDECAR_SETTLE_S = 60.0
 
 Popen = Callable[..., Any]
 Log = Callable[[str], None]
@@ -78,6 +108,7 @@ class EngineRunner:
         log: Log | None = None,
         engine_restart_s: float = 15.0,
         sidecar_restart_s: float = 10.0,
+        sidecar_poll_s: float = 1.0,
         tunnel_retry_s: float = 20.0,
         idle_limit_s: float = 1800.0,
         poll_s: float = 15.0,
@@ -92,6 +123,7 @@ class EngineRunner:
         self._log = log if log is not None else _log_message
         self.engine_restart_s = engine_restart_s
         self.sidecar_restart_s = sidecar_restart_s
+        self.sidecar_poll_s = sidecar_poll_s
         self.tunnel_retry_s = tunnel_retry_s
         self.idle_limit_s = idle_limit_s
         self.poll_s = poll_s
@@ -100,18 +132,28 @@ class EngineRunner:
         self._tunnel_thread: threading.Thread | None = None
         self._sidecar_thread: threading.Thread | None = None
         self._key = ""
+        self._sidecar_key = ""
+        #: Set, before anything is stopped, by the thread that finds the sidecar open.
+        self._sidecar_problem = ""
         self._children: dict[str, Any] = {}
         #: Set while an engine runs that has passed the check; the tunnel waits for it.
         self._checked = threading.Event()
+        #: Held while a tunnel is started and while the way is closed: no tunnel slips through between.
+        self._tunnel_lock = threading.Lock()
         self.readiness: Readiness | None = None
         self.engine_starts = 0
 
     # -- preparation ---------------------------------------------------------
     def prepare(self) -> None:
-        """The key, the directories the launch expects, and the config files, written fresh."""
+        """The keys, the directories the launch expects, and the config files, written fresh."""
         if self.launch.api_key_file is None:
             raise KeyFileError(f"engine {self.launch.key} has no API_KEY_FILE")
+        if self.launch.litellm_key_file is None:
+            raise KeyFileError(f"engine {self.launch.key} has no {SIDECAR_KEY_SETTING}")
         self._key = read_private_key(self.launch.api_key_file)
+        self._sidecar_key = read_private_key(
+            self.launch.litellm_key_file, name=SIDECAR_KEY_SETTING
+        )
         no_core_dumps()
         if self.launch.engine_config_path is not None:
             write_sglang_config(
@@ -138,9 +180,9 @@ class EngineRunner:
             self.launch.tunnel_log,
         ):
             Path(log_path).parent.mkdir(parents=True, exist_ok=True)
-        Path(self.launch.litellm_config_path).parent.mkdir(parents=True, exist_ok=True)
-        Path(self.launch.litellm_config_path).write_text(
-            self.launch.litellm_config_text
+            os.close(open_private_log(log_path))
+        write_private(
+            Path(self.launch.litellm_config_path), self.launch.litellm_config_text
         )
         if self.launch.engine_preflight_argv is not None:
             proc = self._spawn(
@@ -157,22 +199,27 @@ class EngineRunner:
 
     # -- the three loops -----------------------------------------------------
     def _spawn(self, argv: tuple[str, ...], log_path: Path, env: dict[str, str]) -> Any:
-        handle = open(log_path, "ab")  # noqa: SIM115 -- the child owns it until it exits
-        try:
+        # The child has its own copy of the descriptor until it exits.
+        with os.fdopen(open_private_log(log_path), "ab") as handle:
             return self._popen(
                 list(argv), stdout=handle, stderr=subprocess.STDOUT, env=env
             )
-        finally:
-            handle.close()
 
     def _sidecar_loop(self) -> None:
         while not self._stop.is_set():
             proc = self._spawn(
                 self.launch.litellm_argv,
                 self.launch.litellm_log,
-                {**self.launch.env, SIDECAR_KEY_ENV: self._key},
+                {
+                    **self.launch.env,
+                    SIDECAR_KEY_ENV: self._key,
+                    MASTER_KEY_ENV: self._sidecar_key,
+                },
             )
             self._children["sidecar"] = proc
+            if self._stop.is_set():
+                proc.terminate()  # the run ended while this sidecar was being started
+            self._watch_sidecar(proc)
             proc.wait()
             self._append(
                 self.launch.litellm_log,
@@ -180,20 +227,57 @@ class EngineRunner:
             )
             self._sleep(self.sidecar_restart_s)
 
+    def _watch_sidecar(self, proc: Any) -> None:
+        """Ask this start of the sidecar until it refuses, turns out to be open, or exits."""
+        unsettled_since: float | None = None
+        while proc.poll() is None and not self._stop.is_set():
+            state, said = ask_sidecar(self.launch.litellm_url, self._http_status)
+            if state == CLOSED_TO_ALL:
+                return
+            if state == UNSETTLED:
+                now = self._clock()
+                unsettled_since = now if unsettled_since is None else unsettled_since
+                if now - unsettled_since >= SIDECAR_SETTLE_S:
+                    state = OPEN
+            if state == OPEN:
+                self._refuse_open_sidecar(proc, said)
+                return
+            self._sleep(self.sidecar_poll_s)
+
+    def _refuse_open_sidecar(self, proc: Any, said: str) -> None:
+        """Stop everything from the sidecar's thread; the main thread raises (``_raise_open_sidecar``)."""
+        self._sidecar_problem = (
+            f"the sidecar of engine {self.launch.key} does not ask for its key as it "
+            f"should, and everything was stopped: {said}"
+        )
+        self.stop()
+        self._close_tunnel()
+        self._end(proc)
+        self._append(self.launch.litellm_log, f"[{_stamp()}] {self._sidecar_problem}")
+        self._end_children()
+
+    def _raise_open_sidecar(self) -> None:
+        if self._sidecar_problem:
+            self._end_children()  # also what was started while the other thread was stopping things
+            raise EngineOpenError(self._sidecar_problem)
+
     def _tunnel_loop(self) -> None:
         while not self._stop.is_set():
             if not self._checked.wait(timeout=0.2):
                 continue
-            self._append(
-                self.launch.tunnel_log,
-                f"[{_stamp()}] establishing {self.launch.tunnel_argv[-2]}",
-            )
-            proc = self._spawn(
-                self.launch.tunnel_argv, self.launch.tunnel_log, self.launch.tunnel_env
-            )
-            self._children["tunnel"] = proc
-            if not self._checked.is_set():
-                proc.terminate()  # the engine exited while this tunnel was being started
+            with self._tunnel_lock:
+                if self._stop.is_set() or not self._checked.is_set():
+                    continue
+                self._append(
+                    self.launch.tunnel_log,
+                    f"[{_stamp()}] establishing {self.launch.tunnel_argv[-2]}",
+                )
+                proc = self._spawn(
+                    self.launch.tunnel_argv,
+                    self.launch.tunnel_log,
+                    self.launch.tunnel_env,
+                )
+                self._children["tunnel"] = proc
             rc = proc.wait()
             if rc == 0:
                 self._append(
@@ -237,13 +321,16 @@ class EngineRunner:
             proc.kill()
             proc.wait()
 
+    def _end_children(self) -> None:
+        for child in list(self._children.values()):
+            if child.poll() is None:
+                self._end(child)
+
     def _refuse_open_engine(self, proc: Any, problem: str) -> None:
         """Stop everything this runner started: an engine that is open stays so after a restart."""
         self.stop()
         self._end(proc)
-        for child in list(self._children.values()):
-            if child.poll() is None:
-                self._end(child)
+        self._end_children()
         message = (
             f"engine {self.launch.key} does not ask for its key as it should and was "
             f"stopped: {problem}"
@@ -253,8 +340,9 @@ class EngineRunner:
 
     def _close_tunnel(self) -> None:
         """No way in until the next engine has passed the check."""
-        self._checked.clear()
-        tunnel = self._children.get("tunnel")
+        with self._tunnel_lock:
+            self._checked.clear()
+            tunnel = self._children.get("tunnel")
         if tunnel is not None and tunnel.poll() is None:
             self._end(tunnel)
 
@@ -285,6 +373,8 @@ class EngineRunner:
         if self.launch.engine_name == "vllm":
             env = vllm_env(env, self._key)
         proc = self._spawn(engine_argv, self.launch.engine_log, env)
+        self._children["engine"] = proc
+        self._raise_open_sidecar()  # found open while this engine was being started
         readiness = wait_ready(
             self.launch.health_url,
             process_alive=lambda: proc.poll() is None,
@@ -303,6 +393,7 @@ class EngineRunner:
                 sleep=self._sleep,
                 status=self._http_status,
             )
+            self._raise_open_sidecar()  # then the engine did not answer because it was stopped
             if problem:
                 self._refuse_open_engine(proc, problem)
             self._checked.set()
@@ -316,6 +407,7 @@ class EngineRunner:
             self._log(f"[serve] engine {self.launch.key} not ready: {readiness.reason}")
         proc.wait()
         self._close_tunnel()
+        self._raise_open_sidecar()
         self._append(
             self.launch.engine_log,
             f"[{_stamp()}] engine exited; restart {self.engine_restart_s:.0f}s",
@@ -331,6 +423,7 @@ class EngineRunner:
             if self._stop.is_set():
                 break
             self._sleep(self.engine_restart_s)
+        self._raise_open_sidecar()
 
     def stop(self) -> None:
         self._stop.set()
@@ -338,5 +431,5 @@ class EngineRunner:
     # -- helpers -----------------------------------------------------------------
     @staticmethod
     def _append(path: Path, line: str) -> None:
-        with open(path, "a") as handle:
+        with os.fdopen(open_private_log(path), "a") as handle:
             handle.write(line + "\n")

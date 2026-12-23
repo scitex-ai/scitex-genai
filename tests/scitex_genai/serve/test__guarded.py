@@ -8,7 +8,15 @@ from collections.abc import Callable, Iterator
 
 import pytest
 
-from scitex_genai.serve._guarded import http_status, what_is_wrong
+from scitex_genai.serve._guarded import (
+    CLOSED_TO_ALL,
+    OPEN,
+    SILENT,
+    UNSETTLED,
+    ask_sidecar,
+    http_status,
+    what_is_wrong,
+)
 
 KEY = "k" * 64
 
@@ -126,3 +134,60 @@ def test_a_server_that_is_not_there_gives_no_status(engine) -> None:
 
     # Assert
     assert status == 0
+
+
+def test_a_sidecar_that_refuses_is_closed(engine) -> None:
+    # Arrange
+    url = engine()
+
+    # Act
+    state, _ = ask_sidecar(url)
+
+    # Assert
+    assert state == CLOSED_TO_ALL
+
+
+@pytest.mark.parametrize("path", ["/v1/models", "/v1/chat/completions"])
+def test_one_open_route_makes_a_sidecar_open(engine, path) -> None:
+    # Arrange
+    url = engine(open_paths=(path,))
+
+    # Act
+    state, said = ask_sidecar(url)
+
+    # Assert
+    assert (state, f"{path} without a key gave 200" in said) == (OPEN, True)
+
+
+def test_a_sidecar_that_gives_a_5xx_has_not_settled(engine) -> None:
+    # Arrange
+    url = engine(busy=1)
+
+    # Act
+    state, _ = ask_sidecar(url)
+
+    # Assert
+    assert state == UNSETTLED
+
+
+def test_a_sidecar_that_is_not_up_is_silent() -> None:
+    # Arrange
+    url = "http://127.0.0.1:9"
+
+    # Act
+    state, _ = ask_sidecar(url)
+
+    # Assert
+    assert state == SILENT
+
+
+def test_a_missing_route_does_not_count_as_a_refusal_of_a_sidecar() -> None:
+    # Arrange
+    def not_found(method: str, url: str, key: str | None) -> int:
+        return 404
+
+    # Act
+    state, _ = ask_sidecar("http://sidecar", not_found)
+
+    # Assert
+    assert state == OPEN
