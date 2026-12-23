@@ -10,8 +10,13 @@ After every start of the engine a few routes are asked WITHOUT the key
 (``_guarded``). If one of them answers, the engine is stopped and the runner
 ends with ``EngineOpenError``: a restart would not close it.
 
-The tunnel is open only while a checked engine runs: it opens after that
-check and is closed when the engine exits. A gateway asks an engine directly
+Then the engine has to answer (``selftest/engine_selftest``): a chat, a tool
+call with its round trip, several chats at once. ``/health`` says only that a
+process is up. An engine that fails is stopped in the same way, with
+``EngineSelftestError``; the conf can switch the test or its tool part off.
+
+The tunnel is open only while a checked engine runs: it opens after both
+checks and is closed when the engine exits. A gateway asks an engine directly
 through the tunnel, so with a tunnel that outlived the engine it could send
 requests to a restarted one before the check. The tunnel is back within
 ``tunnel_retry_s``, which is short beside the start of an engine.
@@ -71,8 +76,10 @@ from ._guarded import (
 from ._private_files import open_private_log, write_private
 from ._ready import READY, Readiness, probe_health, wait_ready
 from ._render import CACHE_SUBDIRS, SGLANG_ENGINE_GENERATION_PLACEHOLDER, Launch
+from ._selftest_conf import EngineSelftestError
 from ._sidecar_key import MASTER_KEY_ENV
 from ._sidecar_key import SETTING as SIDECAR_KEY_SETTING
+from .selftest.engine_selftest import run_selftest, summary
 
 
 def _log_message(message: str) -> None:
@@ -105,6 +112,7 @@ class EngineRunner:
         clock: Callable[[], float] = time.monotonic,
         http_get: Callable[[str], bool] = probe_health,
         http_status: HttpStatus = http_status,
+        selftest: Callable[..., dict[str, Any]] = run_selftest,
         log: Log | None = None,
         engine_restart_s: float = 15.0,
         sidecar_restart_s: float = 10.0,
@@ -120,6 +128,7 @@ class EngineRunner:
         self._clock = clock
         self._http_get = http_get
         self._http_status = http_status
+        self._selftest = selftest
         self._log = log if log is not None else _log_message
         self.engine_restart_s = engine_restart_s
         self.sidecar_restart_s = sidecar_restart_s
@@ -326,17 +335,35 @@ class EngineRunner:
             if child.poll() is None:
                 self._end(child)
 
-    def _refuse_open_engine(self, proc: Any, problem: str) -> None:
-        """Stop everything this runner started: an engine that is open stays so after a restart."""
+    def _refuse_engine(self, proc: Any, error: RuntimeError) -> None:
+        """Stop everything this runner started: an engine that must not be served is not started again."""
         self.stop()
         self._end(proc)
         self._end_children()
-        message = (
-            f"engine {self.launch.key} does not ask for its key as it should and was "
-            f"stopped: {problem}"
+        self._append(self.launch.engine_log, f"[{_stamp()}] {error}")
+        raise error
+
+    def _test_engine(self, proc: Any) -> str:
+        """What the READY line says about the self-test; raises if the engine failed it."""
+        if self.launch.selftest is None:
+            return "self-test off"
+        report = self._selftest(
+            self.launch.health_url.removesuffix("/health") + "/v1",
+            self._key,
+            **self.launch.selftest,
         )
-        self._append(self.launch.engine_log, f"[{_stamp()}] {message}")
-        raise EngineOpenError(message)
+        self._raise_open_sidecar()  # then the engine did not answer because it was stopped
+        result = summary(report)
+        if not report["ok"]:
+            message = (
+                f"engine {self.launch.key} answers /health but failed its self-test; it "
+                f"was stopped and is not announced: {result}"
+            )
+            if report["tool_call"]["ok"] is False:
+                message += ". If it is not meant to call tools, set SELFTEST_TOOLS=0 in its conf"
+            self._refuse_engine(proc, EngineSelftestError(message))
+        self._append(self.launch.engine_log, f"[{_stamp()}] self-test passed: {result}")
+        return f"self-test passed: {result}"
 
     def _close_tunnel(self) -> None:
         """No way in until the next engine has passed the check."""
@@ -347,7 +374,7 @@ class EngineRunner:
             self._end(tunnel)
 
     def run_once(self) -> Readiness:
-        """Start the engine, wait for it, open the tunnel on first health, hold until it exits."""
+        """Start the engine, wait for it, check and test it, open the tunnel, hold until it exits."""
         self.engine_starts += 1
         self._append(
             self.launch.engine_log, f"[{_stamp()}] starting engine {self.launch.key}"
@@ -395,13 +422,20 @@ class EngineRunner:
             )
             self._raise_open_sidecar()  # then the engine did not answer because it was stopped
             if problem:
-                self._refuse_open_engine(proc, problem)
+                self._refuse_engine(
+                    proc,
+                    EngineOpenError(
+                        f"engine {self.launch.key} does not ask for its key as it should "
+                        f"and was stopped: {problem}"
+                    ),
+                )
+            tested = self._test_engine(proc)
             self._checked.set()
             if not self.tunnel_started:
                 self.start_tunnel()
             self._log(
                 f"[serve] === READY: {self.launch.key} {self.launch.health_url} after "
-                f"{readiness.waited_s:.0f}s; tunnel {self.launch.tunnel_argv[-2]} -- holding ==="
+                f"{readiness.waited_s:.0f}s; {tested}; tunnel {self.launch.tunnel_argv[-2]} -- holding ==="
             )
         else:
             self._log(f"[serve] engine {self.launch.key} not ready: {readiness.reason}")

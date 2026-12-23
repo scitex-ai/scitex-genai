@@ -284,6 +284,67 @@ def test_launch_requires_a_lease_name(tmp_path: Path):
     assert isinstance(raised, SystemExit)
 
 
+# ---------------------------------------------------------------------------
+# `selftest`: the gate of the launcher, by hand against any running server.
+# ---------------------------------------------------------------------------
+def _selftest_argv(engine, key_file: Path, tmp_path: Path) -> list[str]:
+    return [
+        "selftest",
+        *("--base", engine.base, "--model", "model-a"),
+        *("--key-file", str(key_file), "--out", str(tmp_path / "report.json")),
+    ]
+
+
+def test_selftest_passes_a_good_engine(
+    tmp_path: Path, start_engine, engine_key_file: Path
+):
+    # Arrange
+    argv = _selftest_argv(start_engine(), engine_key_file, tmp_path)
+
+    # Act
+    rc = main(argv)
+
+    # Assert
+    assert rc == 0
+
+
+def test_selftest_fails_a_broken_engine(
+    tmp_path: Path, start_engine, broken, engine_key_file: Path
+):
+    # Arrange
+    engine = start_engine(broken["ignores_the_tool_result"])
+
+    # Act
+    rc = main(_selftest_argv(engine, engine_key_file, tmp_path))
+
+    # Assert
+    assert rc == 1
+
+
+def test_selftest_help_names_the_whole_command(capsys: pytest.CaptureFixture[str]):
+    # Arrange
+    argv = ["selftest", "--help"]
+
+    # Act
+    _raised(lambda: main(argv))
+
+    # Assert
+    assert "usage: scitex-genai-serve selftest" in capsys.readouterr().out
+
+
+def test_dry_run_shows_the_self_test(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    # Arrange
+    argv = ["model-a", "--dry-run", *_site(tmp_path)]
+
+    # Act
+    main(argv)
+
+    # Assert
+    assert "selftest: model=model-a concurrency=4 tools=True" in capsys.readouterr().out
+
+
 def _raised(call) -> BaseException | None:
     try:
         call()

@@ -16,7 +16,7 @@ import pytest
 from scitex_genai.serve._guarded import EngineOpenError
 from scitex_genai.serve._run import EngineRunner
 
-from .test__run import _asks_for_its_key, _Lasting, _launch, _Proc
+from .test__run import _answers_well, _asks_for_its_key, _Lasting, _launch, _Proc
 
 
 class _Site:
@@ -68,6 +68,7 @@ def _runner(
         clock=lambda: float(next(ticks)),
         http_get=lambda url: True,
         http_status=status,
+        selftest=_answers_well,
         log=lambda line: None,
     )
     runner.prepare()
