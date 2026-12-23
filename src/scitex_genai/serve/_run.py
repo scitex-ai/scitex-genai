@@ -10,6 +10,14 @@ The tunnel is started ONCE, the first time the engine answers ``/health``,
 and then supervised independently of engine restarts: an engine restart
 keeps the forward, so the fleet side sees a short refusal, not a dead port.
 
+Before that tunnel opens, and after every later start of the engine, a few
+routes are asked WITHOUT the key (``_guarded``). If one of them answers, the
+engine is stopped and the runner ends with ``EngineOpenError``: a restart
+would not close it.
+
+The key is read from its file in ``prepare`` and handed over when a process
+starts (``_engine_key``). A changed key needs a restart of the runner.
+
 Process creation, sleeping and the clock are injected so the loops can be
 driven in tests with hand-written doubles on real temporary directories.
 """
@@ -26,6 +34,15 @@ from typing import Any
 
 import scitex_logging as slogging
 
+from .._key_file import KeyFileError
+from ._engine_key import (
+    SIDECAR_KEY_ENV,
+    no_core_dumps,
+    read_private_key,
+    vllm_env,
+    write_sglang_config,
+)
+from ._guarded import EngineOpenError, HttpStatus, http_status, what_is_wrong
 from ._ready import READY, Readiness, probe_health, wait_ready
 from ._render import CACHE_SUBDIRS, SGLANG_ENGINE_GENERATION_PLACEHOLDER, Launch
 
@@ -33,6 +50,9 @@ from ._render import CACHE_SUBDIRS, SGLANG_ENGINE_GENERATION_PLACEHOLDER, Launch
 def _log_message(message: str) -> None:
     """Default engine log line: prefix-free stdout via scitex-logging."""
     slogging.getPlainConsole(__name__).emit(message)
+
+#: How long a process gets to end after SIGTERM before it is killed.
+STOP_GRACE_S = 60.0
 
 Popen = Callable[..., Any]
 Log = Callable[[str], None]
@@ -53,6 +73,7 @@ class EngineRunner:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         http_get: Callable[[str], bool] = probe_health,
+        http_status: HttpStatus = http_status,
         log: Log | None = None,
         engine_restart_s: float = 15.0,
         sidecar_restart_s: float = 10.0,
@@ -66,6 +87,7 @@ class EngineRunner:
         self._sleep = sleep
         self._clock = clock
         self._http_get = http_get
+        self._http_status = http_status
         self._log = log if log is not None else _log_message
         self.engine_restart_s = engine_restart_s
         self.sidecar_restart_s = sidecar_restart_s
@@ -76,12 +98,22 @@ class EngineRunner:
         self._stop = threading.Event()
         self._tunnel_thread: threading.Thread | None = None
         self._sidecar_thread: threading.Thread | None = None
+        self._key = ""
+        self._children: dict[str, Any] = {}
         self.readiness: Readiness | None = None
         self.engine_starts = 0
 
     # -- preparation ---------------------------------------------------------
     def prepare(self) -> None:
-        """Directories the launch expects, and the sidecar config, written fresh."""
+        """The key, the directories the launch expects, and the config files, written fresh."""
+        if self.launch.api_key_file is None:
+            raise KeyFileError(f"engine {self.launch.key} has no API_KEY_FILE")
+        self._key = read_private_key(self.launch.api_key_file)
+        no_core_dumps()
+        if self.launch.engine_config_path is not None:
+            write_sglang_config(
+                self.launch.engine_config_path, self.launch.key, self._key
+            )
         for name in CACHE_SUBDIRS:
             Path(self.launch.env[name]).mkdir(parents=True, exist_ok=True)
         Path(self.launch.env["HOME"], ".cache", "flashinfer").mkdir(
@@ -133,8 +165,11 @@ class EngineRunner:
     def _sidecar_loop(self) -> None:
         while not self._stop.is_set():
             proc = self._spawn(
-                self.launch.litellm_argv, self.launch.litellm_log, self.launch.env
+                self.launch.litellm_argv,
+                self.launch.litellm_log,
+                {**self.launch.env, SIDECAR_KEY_ENV: self._key},
             )
+            self._children["sidecar"] = proc
             proc.wait()
             self._append(
                 self.launch.litellm_log,
@@ -151,6 +186,7 @@ class EngineRunner:
             proc = self._spawn(
                 self.launch.tunnel_argv, self.launch.tunnel_log, self.launch.tunnel_env
             )
+            self._children["tunnel"] = proc
             rc = proc.wait()
             if rc == 0:
                 self._append(
@@ -184,6 +220,30 @@ class EngineRunner:
         return self._tunnel_thread is not None
 
     # -- the engine ------------------------------------------------------------
+    @staticmethod
+    def _end(proc: Any) -> None:
+        """SIGTERM, then SIGKILL after a grace period; returns when the process is gone."""
+        proc.terminate()
+        try:
+            proc.wait(timeout=STOP_GRACE_S)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+    def _refuse_open_engine(self, proc: Any, problem: str) -> None:
+        """Stop everything this runner started: an engine that is open stays so after a restart."""
+        self.stop()
+        self._end(proc)
+        for child in list(self._children.values()):
+            if child.poll() is None:
+                self._end(child)
+        message = (
+            f"engine {self.launch.key} does not ask for its key as it should and was "
+            f"stopped: {problem}"
+        )
+        self._append(self.launch.engine_log, f"[{_stamp()}] {message}")
+        raise EngineOpenError(message)
+
     def run_once(self) -> Readiness:
         """Start the engine, wait for it, open the tunnel on first health, hold until it exits."""
         self.engine_starts += 1
@@ -207,7 +267,10 @@ class EngineRunner:
                 raise RuntimeError(
                     "SGLang launch is missing its generation placeholder"
                 )
-        proc = self._spawn(engine_argv, self.launch.engine_log, self.launch.env)
+        env = self.launch.env
+        if self.launch.engine_name == "vllm":
+            env = vllm_env(env, self._key)
+        proc = self._spawn(engine_argv, self.launch.engine_log, env)
         readiness = wait_ready(
             self.launch.health_url,
             process_alive=lambda: proc.poll() is None,
@@ -220,6 +283,14 @@ class EngineRunner:
         )
         self.readiness = readiness
         if readiness.state == READY:
+            problem = what_is_wrong(
+                self.launch.health_url.removesuffix("/health"),
+                self._key,
+                sleep=self._sleep,
+                status=self._http_status,
+            )
+            if problem:
+                self._refuse_open_engine(proc, problem)
             if not self.tunnel_started:
                 self.start_tunnel()
             self._log(

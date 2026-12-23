@@ -17,7 +17,7 @@ from scitex_genai.serve._settings import ServeSettings
 
 CONF = (
     "MODEL_PATH=/weights/m\nSERVED_NAME=m\nVLLM_PORT=8768\nLITELLM_PORT=4003\n"
-    "TUNNEL_PORT=18773\nMAX_MODEL_LEN=1024\n"
+    "TUNNEL_PORT=18773\nMAX_MODEL_LEN=1024\nAPI_KEY_FILE=/keys/model.key\n"
 )
 
 

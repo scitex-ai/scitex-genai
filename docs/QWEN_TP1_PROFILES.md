@@ -26,9 +26,12 @@ do not copy 565,263 or 572,149 into `token_capacity`.
 ## Install and launch
 
 Copy the selected tracked profile into the user configuration tree without
-editing its key:
+editing its key, and make the key file it names (`docs/sphinx/serving.md`,
+"Every engine asks for a key"; the gateway entry comes first):
 
 ```console
+(umask 077; python3 -c 'import secrets; print(secrets.token_hex(32))' \
+  > ~/.scitex/genai/qwen-tp1-512k.key)
 install -m 0600 examples/serve/qwen-tp1-512k.conf \
   ~/.scitex/genai/models.d/qwen-tp1-512k.conf
 scitex-genai-serve qwen-tp1-512k --dry-run

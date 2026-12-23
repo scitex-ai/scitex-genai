@@ -7,7 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- `scitex_genai.serve` starts an engine only with a key, and every request to the
+  engine needs it; only `GET /health` stays open. What to do, in this order:
+  1. make a key file (`docs/sphinx/serving.md` has the command);
+  2. if a gateway sends requests to the engine, name the file in its entry of
+     `gateway.inference_upstreams`: `api_key_file: ~/.scitex/genai/<key>.key`;
+  3. add `API_KEY_FILE=~/.scitex/genai/<key>.key` to the engine's conf.
+
+  Without that line `scitex-genai-serve` stops at the start and prints these steps.
+  Clients that call an engine's port directly send `Authorization: Bearer <key>`;
+  clients of the sidecar change nothing.
+- `scitex_genai.serve` refuses vLLM settings that write what users ask, or what the
+  model answers, into the engine's log, unless the conf has `ALLOW_CONTENT_IN_LOG=1`.
+
 ### Added
+
+- `scitex_genai.serve` asks a new engine a few routes without its key before the tunnel
+  opens, and stops the engine if one of them answers. Engines write no core dumps.
 
 - Gateway: an entry of `gateway.inference_upstreams` can name an `api_key_file`.
   The gateway sends that key to that engine instead of the caller's credentials,

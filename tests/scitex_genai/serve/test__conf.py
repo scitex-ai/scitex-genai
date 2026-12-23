@@ -34,6 +34,7 @@ CONF = (
     "LITELLM_PORT=4003\n"
     "TUNNEL_PORT=18773\n"
     "MAX_MODEL_LEN=1048576\n"
+    "API_KEY_FILE=/keys/model-a.key\n"
     'EXTRA_VLLM_ARGS="--enable-prefix-caching --kv-cache-dtype fp8"\n'
 )
 

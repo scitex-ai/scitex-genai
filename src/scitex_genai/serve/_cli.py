@@ -26,16 +26,17 @@ import shlex
 import sys
 from pathlib import Path
 
+import scitex_logging as slogging
 from scitex_dev.store import StoreError
 
+from .._key_file import KeyFileError
 from ._canary import publish_runtime_manifest, validate_runtime
 from ._conf import list_engines, load_engine
+from ._guarded import EngineOpenError
 from ._launch import book_serve_lease, render_hold_body
 from ._render import Launch, render
 from ._run import EngineRunner
 from ._settings import load_serve_settings
-
-import scitex_logging as slogging
 
 log = slogging.getLogger(__name__)
 
@@ -78,6 +79,7 @@ def describe(launch: Launch) -> str:
             f"{launch.engine_name}: {shlex.join(launch.engine_argv)}",
             f"litellm: {shlex.join(launch.litellm_argv)}",
             f"tunnel:  {shlex.join(launch.tunnel_argv)}",
+            f"key:     {launch.api_key_file}",
             f"logs:    {launch.engine_log} {launch.litellm_log} {launch.tunnel_log}",
         ]
     )
@@ -204,7 +206,11 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
         log.info(f"scitex-genai-serve: canary incarnation -> {destination}")
-    EngineRunner(launch).run_forever()
+    try:
+        EngineRunner(launch).run_forever()
+    except (EngineOpenError, KeyFileError) as exc:
+        log.error(f"scitex-genai-serve: {exc}")
+        return 1
     return 0
 
 

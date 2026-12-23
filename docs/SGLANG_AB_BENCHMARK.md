@@ -46,6 +46,8 @@ state is `cold` or `unknown` are conservatively treated as a crash probe.
 
 Run only against an isolated canary:
 
+The endpoint asks for its key: put it into `SCITEX_SGLANG_BENCHMARK_API_KEY` first.
+
 ```bash
 scitex-genai-sglang-ab \
   --scenario /secure/replays/cold-then-warm.json \

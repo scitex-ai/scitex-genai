@@ -56,7 +56,8 @@ scitex-genai-serve qwen38-27b-sglang-hicache-l2-canary \
   --models-dir /path/to/canary-models.d --dry-run
 ```
 
-Dry-run does not require a lease. A real launch requires a dedicated idle lease:
+Each profile names a key file (`API_KEY_FILE`); make it first, see `docs/sphinx/serving.md`.
+Dry-run does not require a lease and does not read the key. A real launch requires a dedicated idle lease:
 exactly two H100 GPUs, sufficient RAM, an `srun` step, no existing GPU compute
 process, and unused engine/sidecar ports. GPU visibility is inherited from
 `srun`; profiles never replace `CUDA_VISIBLE_DEVICES` with assumed indices.

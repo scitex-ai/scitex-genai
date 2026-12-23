@@ -15,6 +15,8 @@ from scitex_genai.serve._render import render
 from scitex_genai.serve._run import EngineRunner
 from scitex_genai.serve._settings import ServeSettings
 
+KEY = "k" * 64
+
 
 class _Proc:
     """A child that is alive for ``alive_polls`` polls, then exits with ``rc``."""
@@ -28,8 +30,11 @@ class _Proc:
         self.polls += 1
         return None if self.polls <= self.alive_polls else self.rc
 
-    def wait(self) -> int:
+    def wait(self, timeout: float | None = None) -> int:
         return self.rc
+
+    def terminate(self) -> None:
+        self.alive_polls = 0
 
 
 class _Spawner:
@@ -49,6 +54,18 @@ class _Spawner:
         return [argv for argv, _ in self.calls if word in argv[0]]
 
 
+def _asks_for_its_key(method: str, url: str, key: str | None) -> int:
+    """An engine as it should be: closed without the key, open with it."""
+    return {None: 401, KEY: 200}.get(key, 401)
+
+
+def _key_file(tmp_path: Path) -> Path:
+    path = tmp_path / "engine.key"
+    path.write_text(KEY + "\n")
+    path.chmod(0o600)
+    return path
+
+
 def _launch(tmp_path: Path):
     settings = ServeSettings(
         base=tmp_path / "base",
@@ -64,6 +81,7 @@ def _launch(tmp_path: Path):
         key="model-a",
         model_path=tmp_path / "weights",
         served_name="model-a",
+        api_key_file=_key_file(tmp_path),
         vllm_port=8768,
         litellm_port=4003,
         tunnel_port=18773,
@@ -89,6 +107,7 @@ def _sglang_launch(tmp_path: Path):
         key="model-sglang",
         model_path=tmp_path / "weights",
         served_name="model-sglang",
+        api_key_file=_key_file(tmp_path),
         vllm_port=8768,
         litellm_port=4003,
         tunnel_port=18773,
@@ -105,6 +124,7 @@ def _runner(
     *,
     health_after: int = 1,
     stop_after_starts: int = 1,
+    http_status=_asks_for_its_key,
 ):
     lines: list[str] = []
     probes = {"n": 0}
@@ -121,6 +141,7 @@ def _runner(
         ),
         clock=lambda: float(probes["n"]),
         http_get=http_get,
+        http_status=http_status,
         log=lines.append,
         idle_limit_s=3,
         poll_s=1,
