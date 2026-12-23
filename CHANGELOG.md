@@ -25,7 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `scitex_genai.serve` asks a new engine a few routes without its key before the tunnel
-  opens, and stops the engine if one of them answers. Engines write no core dumps.
+  opens, and stops the engine if one of them answers. The tunnel now closes when the
+  engine exits and opens again after the next check. Engines write no core dumps.
 
 ## [0.2.5] - 2026-12-23
 

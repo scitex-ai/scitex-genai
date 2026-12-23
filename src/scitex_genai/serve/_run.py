@@ -6,14 +6,15 @@ re-establish the reverse tunnel every time it drops -- and one difference
 that matters: readiness is progress-bounded (``_ready``), so a long JIT no
 longer strands a healthy engine with no tunnel.
 
-The tunnel is started ONCE, the first time the engine answers ``/health``,
-and then supervised independently of engine restarts: an engine restart
-keeps the forward, so the fleet side sees a short refusal, not a dead port.
+After every start of the engine a few routes are asked WITHOUT the key
+(``_guarded``). If one of them answers, the engine is stopped and the runner
+ends with ``EngineOpenError``: a restart would not close it.
 
-Before that tunnel opens, and after every later start of the engine, a few
-routes are asked WITHOUT the key (``_guarded``). If one of them answers, the
-engine is stopped and the runner ends with ``EngineOpenError``: a restart
-would not close it.
+The tunnel is open only while a checked engine runs: it opens after that
+check and is closed when the engine exits. A gateway asks an engine directly
+through the tunnel, so with a tunnel that outlived the engine it could send
+requests to a restarted one before the check. The tunnel is back within
+``tunnel_retry_s``, which is short beside the start of an engine.
 
 The key is read from its file in ``prepare`` and handed over when a process
 starts (``_engine_key``). A changed key needs a restart of the runner.
@@ -100,6 +101,8 @@ class EngineRunner:
         self._sidecar_thread: threading.Thread | None = None
         self._key = ""
         self._children: dict[str, Any] = {}
+        #: Set while an engine runs that has passed the check; the tunnel waits for it.
+        self._checked = threading.Event()
         self.readiness: Readiness | None = None
         self.engine_starts = 0
 
@@ -179,6 +182,8 @@ class EngineRunner:
 
     def _tunnel_loop(self) -> None:
         while not self._stop.is_set():
+            if not self._checked.wait(timeout=0.2):
+                continue
             self._append(
                 self.launch.tunnel_log,
                 f"[{_stamp()}] establishing {self.launch.tunnel_argv[-2]}",
@@ -187,6 +192,8 @@ class EngineRunner:
                 self.launch.tunnel_argv, self.launch.tunnel_log, self.launch.tunnel_env
             )
             self._children["tunnel"] = proc
+            if not self._checked.is_set():
+                proc.terminate()  # the engine exited while this tunnel was being started
             rc = proc.wait()
             if rc == 0:
                 self._append(
@@ -244,6 +251,13 @@ class EngineRunner:
         self._append(self.launch.engine_log, f"[{_stamp()}] {message}")
         raise EngineOpenError(message)
 
+    def _close_tunnel(self) -> None:
+        """No way in until the next engine has passed the check."""
+        self._checked.clear()
+        tunnel = self._children.get("tunnel")
+        if tunnel is not None and tunnel.poll() is None:
+            self._end(tunnel)
+
     def run_once(self) -> Readiness:
         """Start the engine, wait for it, open the tunnel on first health, hold until it exits."""
         self.engine_starts += 1
@@ -291,6 +305,7 @@ class EngineRunner:
             )
             if problem:
                 self._refuse_open_engine(proc, problem)
+            self._checked.set()
             if not self.tunnel_started:
                 self.start_tunnel()
             self._log(
@@ -300,6 +315,7 @@ class EngineRunner:
         else:
             self._log(f"[serve] engine {self.launch.key} not ready: {readiness.reason}")
         proc.wait()
+        self._close_tunnel()
         self._append(
             self.launch.engine_log,
             f"[{_stamp()}] engine exited; restart {self.engine_restart_s:.0f}s",

@@ -61,6 +61,11 @@ Before the tunnel opens, the launcher asks a few routes without the key. If one
 of them answers, it stops the engine and ends with an error, whatever the
 version or the options of the engine are.
 
+This happens after every start of the engine. The tunnel is open only while a
+checked engine runs: it closes when the engine exits and opens again after the
+next check. On the engine's own machine, other users can reach the port during
+the seconds between the start of the engine and the end of the check.
+
 ## What stays out of the engine's log
 
 With default settings vLLM logs the parameters of a request, not its text. The
