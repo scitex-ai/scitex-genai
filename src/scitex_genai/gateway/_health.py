@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import time
 from collections.abc import Callable, Mapping
@@ -77,8 +78,12 @@ async def probe_upstream(
     headers: Mapping[str, str] | None = None,
     transport: Any = None,
     monotonic: Callable[[], float] = time.monotonic,
+    client: Any = None,
 ) -> UpstreamReachability:
-    """Probe the local inference control plane without consuming a response body."""
+    """Probe the local inference control plane without consuming a response body.
+
+    ``client`` is a shared client, which stays open; without one, a client is made for this call.
+    """
     try:
         import httpx
     except ImportError as exc:
@@ -88,13 +93,17 @@ async def probe_upstream(
 
     started = monotonic()
     try:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(timeout_s),
-            transport=transport,
-            follow_redirects=False,
-        ) as client:
-            async with client.stream(
-                "GET", f"{base_url.rstrip('/')}{path}", headers=headers
+        async with (
+            contextlib.nullcontext(client)
+            if client is not None
+            else httpx.AsyncClient(transport=transport)
+        ) as asking:
+            async with asking.stream(
+                "GET",
+                f"{base_url.rstrip('/')}{path}",
+                headers=headers,
+                timeout=timeout_s,
+                follow_redirects=False,
             ) as response:
                 status_code = response.status_code
         latency_ms = round((monotonic() - started) * 1_000, 1)

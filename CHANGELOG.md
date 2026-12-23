@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The inference gateway makes its HTTP clients once, when it starts, instead of two or
+  more for every request, and reads no CA certificates for `http://` engines. Before,
+  each request held up the event loop for that, and the first request after a start also
+  waited for the loading of the client. Redirects, proxies and time limits are as
+  before, no idle connection is kept, and no key or cookie goes from one engine to
+  another. Proxy settings, and for `https://` engines the CA certificates, are now read
+  at the start; after a change, restart the gateway.
+
+### Fixed
+
+- A client that left while the gateway asked the engine for its metrics could leave
+  "Task exception was never retrieved" in the log, and an old observation for the next
+  request.
+
 ## [0.4.1] - 2026-12-23
 
 Version 0.4.0 was tagged but not published; everything below is new since 0.3.0.

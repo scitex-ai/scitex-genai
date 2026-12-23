@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -71,8 +72,12 @@ async def probe_sglang_metrics(
     *,
     transport: Any = None,
     headers: Mapping[str, str] | None = None,
+    client: Any = None,
 ) -> SGLangSchedulerObservation:
-    """Read at most one MiB from the non-payload SGLang metrics endpoint."""
+    """Read at most one MiB from the non-payload SGLang metrics endpoint.
+
+    ``client`` is a shared client, which stays open; without one, a client is made for this call.
+    """
     try:
         import httpx
     except ImportError as exc:
@@ -81,15 +86,17 @@ async def probe_sglang_metrics(
         ) from exc
 
     async def request() -> SGLangSchedulerObservation:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(timeout_s),
-            transport=transport,
-            follow_redirects=False,
-        ) as client:
-            async with client.stream(
+        async with (
+            contextlib.nullcontext(client)
+            if client is not None
+            else httpx.AsyncClient(transport=transport)
+        ) as asking:
+            async with asking.stream(
                 "GET",
                 f"{base_url.rstrip('/')}{SGLANG_METRICS_PATH}",
                 headers=headers,
+                timeout=timeout_s,
+                follow_redirects=False,
             ) as response:
                 response.raise_for_status()
                 chunks: list[bytes] = []

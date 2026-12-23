@@ -254,10 +254,12 @@ def create_app(
 
     @asynccontextmanager
     async def inference_lifespan(app: Any) -> AsyncIterator[None]:
+        await backend.open_http()
         try:
             yield
         finally:
             await backend.close()
+            await backend.close_http()
 
     app = FastAPI(
         title="SciTeX GenAI Gateway",
