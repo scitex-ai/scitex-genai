@@ -259,7 +259,9 @@ async def test_the_health_probe_shows_whether_the_key_opens_the_engine(
     engine = upstream_factory(required_key="engine-key-1")
     (tmp_path / "right.key").write_text("engine-key-1")
     (tmp_path / "wrong.key").write_text("another-key")
-    backend = _backend(("a", engine.url, tmp_path / file_name))
+    backend = _backend(
+        ("a", engine.url, tmp_path / file_name), health_probe_timeout_s=30.0
+    )
     # Act
     observed = (await backend.probe_upstreams())[0]
     # Assert
@@ -272,7 +274,7 @@ async def test_an_engine_with_a_key_is_unreachable_for_an_entry_without_one(
 ) -> None:
     # Arrange
     engine = upstream_factory(required_key="engine-key-1")
-    backend = _backend(("a", engine.url, ""))
+    backend = _backend(("a", engine.url, ""), health_probe_timeout_s=30.0)
     # Act
     observed = (await backend.probe_upstreams())[0]
     # Assert

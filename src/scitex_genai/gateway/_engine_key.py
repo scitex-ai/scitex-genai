@@ -8,36 +8,15 @@ logged and never part of an error message.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 
+from .._key_file import KeyFileError as EngineKeyError
+from .._key_file import check_key_file
+from .._key_file import read_key as read_engine_key
+
+__all__ = ["EngineKeyError", "check_key_file", "engine_headers", "read_engine_key"]
+
 _CALLER_CREDENTIALS = frozenset({"authorization", "x-api-key"})
-
-
-class EngineKeyError(RuntimeError):
-    """The key file of an engine is missing, unreadable, or does not hold one key."""
-
-
-def check_key_file(value: object) -> str:
-    """An absolute path (``~`` allowed), or "" for an engine without a key."""
-    path = os.path.expanduser(str(value or "").strip())
-    if path and not os.path.isabs(path):
-        raise ValueError(f"api_key_file must be an absolute path, got {value!r}")
-    return path
-
-
-def read_engine_key(path: str) -> str:
-    """The key in ``path``: one non-empty token, surrounding whitespace ignored."""
-    try:
-        with open(path, encoding="utf-8") as handle:
-            key = handle.read().strip()
-    except (OSError, UnicodeDecodeError) as exc:
-        raise EngineKeyError(
-            f"cannot read api_key_file {path} ({type(exc).__name__})"
-        ) from exc
-    if not key or not key.isascii() or not key.isprintable() or " " in key:
-        raise EngineKeyError(f"api_key_file {path} does not hold exactly one key")
-    return key
 
 
 def engine_headers(headers: Mapping[str, str], key_file: str) -> dict[str, str]:
