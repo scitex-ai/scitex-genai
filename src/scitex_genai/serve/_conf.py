@@ -23,8 +23,10 @@ knows which names to hand to the child process.
     LITELLM_PORT=4003                    # required
     TUNNEL_PORT=18773                    # required
     MAX_MODEL_LEN=1048576                # required
+    API_KEY_FILE=~/.scitex/genai/<KEY>.key    # required: every request needs this key
     TP=1  GPU_MEM_UTIL=0.92  MAX_NUM_SEQS=8            # defaults
     EXTRA_VLLM_ARGS="--enable-prefix-caching ..."      # shell-split
+    ALLOW_CONTENT_IN_LOG=1               # only to accept settings that log users' text
 
 Nothing here names a model, a site or a host.
 """
@@ -42,6 +44,10 @@ from pathlib import Path
 
 from scitex_config import get_scitex_dir, parse_src_file
 
+from .._key_file import check_key_file
+from ._engine_key import SETTING, missing_key_file, refuse_own_settings
+from ._log_content import refuse_content_in_log
+
 REQUIRED = (
     "MODEL_PATH",
     "SERVED_NAME",
@@ -50,6 +56,8 @@ REQUIRED = (
     "MAX_MODEL_LEN",
 )
 KNOWN = REQUIRED + (
+    "API_KEY_FILE",
+    "ALLOW_CONTENT_IN_LOG",
     "ENGINE",
     "ENGINE_PORT",
     "VLLM_PORT",
@@ -243,6 +251,9 @@ class EngineConf:
     sglang_image_sha256: str | None = None
     model_manifest_files: tuple[str, ...] = ()
     model_manifest_sha256: str | None = None
+    #: The file with the key every request needs; ``render`` refuses an engine without one.
+    api_key_file: Path | None = None
+    allow_content_in_log: bool = False
 
     def __post_init__(self) -> None:
         if not self.key or "/" in self.key or self.key.startswith("."):
@@ -255,6 +266,18 @@ class EngineConf:
             )
         if self.engine not in {"vllm", "sglang"}:
             raise ValueError(f"ENGINE must be vllm or sglang, got {self.engine!r}")
+        path = check_key_file(self.api_key_file, name=SETTING)
+        object.__setattr__(self, "api_key_file", Path(path) if path else None)
+        if self.engine == "vllm":
+            refuse_own_settings(self.engine, self.extra_vllm_args, self.env)
+            refuse_content_in_log(
+                self.key,
+                self.extra_vllm_args,
+                self.env,
+                allowed=self.allow_content_in_log,
+            )
+        else:
+            refuse_own_settings(self.engine, self.extra_sglang_args, self.env)
         if self.engine == "sglang" and self.sglang_image is None:
             raise ValueError("SGLANG_IMAGE is required when ENGINE=sglang")
         if self.sglang_image is not None and not Path(self.sglang_image).is_absolute():
@@ -406,9 +429,11 @@ def parse_engine_conf(
     missing = [name for name in REQUIRED if not values.get(name)]
     if not (values.get("ENGINE_PORT") or values.get("VLLM_PORT")):
         missing.append("ENGINE_PORT (or legacy VLLM_PORT)")
+    where = str(source) if source is not None else f"{key}{CONF_SUFFIX}"
     if missing:
-        where = str(source) if source is not None else f"{key}{CONF_SUFFIX}"
         raise ValueError(f"{where}: unset: {', '.join(missing)}")
+    if not values.get(SETTING):
+        raise ValueError(missing_key_file(key, where))
     exported = exported_names(text)
     env = {
         name: values[name]
@@ -454,6 +479,10 @@ def parse_engine_conf(
             shlex.split(values.get("MODEL_MANIFEST_FILES") or "")
         ),
         model_manifest_sha256=values.get("MODEL_MANIFEST_SHA256") or None,
+        api_key_file=Path(values[SETTING]),
+        allow_content_in_log=_boolean(
+            "ALLOW_CONTENT_IN_LOG", values.get("ALLOW_CONTENT_IN_LOG")
+        ),
     )
 
 

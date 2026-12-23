@@ -24,6 +24,7 @@ CONF = (
     "LITELLM_PORT=4003\n"
     "TUNNEL_PORT=18773\n"
     "MAX_MODEL_LEN=1024\n"
+    "API_KEY_FILE=/keys/model-a.key\n"
 )
 
 
@@ -35,7 +36,7 @@ def _site(tmp_path: Path) -> list[str]:
         f"  cache_root: {tmp_path / 'base' / 'cache'}\n"
         "  bastion: bastion.example.org\n"
         "  bastion_user: me\n"
-        "  litellm_master_key: sk-local\n"
+        "  litellm_master_key_file: /keys/litellm.key\n"
     )
     models = tmp_path / "models.d"
     models.mkdir()

@@ -7,6 +7,8 @@ asked and answer deterministically. Every path is under ``tmp_path``.
 
 from __future__ import annotations
 
+import itertools
+import threading
 from pathlib import Path
 
 from scitex_genai.serve._conf import EngineConf
@@ -14,6 +16,9 @@ from scitex_genai.serve._ready import FAILED, READY
 from scitex_genai.serve._render import render
 from scitex_genai.serve._run import EngineRunner
 from scitex_genai.serve._settings import ServeSettings
+
+KEY = "k" * 64
+SIDECAR_KEY = "s" * 64
 
 
 class _Proc:
@@ -28,8 +33,11 @@ class _Proc:
         self.polls += 1
         return None if self.polls <= self.alive_polls else self.rc
 
-    def wait(self) -> int:
+    def wait(self, timeout: float | None = None) -> int:
         return self.rc
+
+    def terminate(self) -> None:
+        self.alive_polls = 0
 
 
 class _Spawner:
@@ -49,6 +57,61 @@ class _Spawner:
         return [argv for argv, _ in self.calls if word in argv[0]]
 
 
+class _Lasting(_Proc):
+    """A child that lives until its event is set (or it is terminated)."""
+
+    def __init__(self, end: threading.Event) -> None:
+        super().__init__(0)
+        self.end = end
+
+    def poll(self):
+        return self.rc if self.end.is_set() else None
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.end.wait(timeout=5)
+        return self.rc
+
+    def terminate(self) -> None:
+        self.end.set()
+
+
+class _Lifetimes:
+    """Engines that exit once a tunnel is open; tunnels that live until somebody ends them. Keeps the order."""
+
+    def __init__(self) -> None:
+        self.order: list[str] = []
+        self.calls: list[tuple[list[str], dict[str, str]]] = []
+        self.tunnels: list[_Lasting] = []
+        self.engine_end = threading.Event()
+
+    def __call__(self, argv, stdout, stderr, env):
+        self.calls.append((list(argv), dict(env)))
+        if argv[1:2] == ["serve"]:
+            self.order.append("engine")
+            self.engine_end = threading.Event()
+            return _Lasting(self.engine_end)
+        self.order.append("tunnel")
+        self.tunnels.append(_Lasting(threading.Event()))
+        self.engine_end.set()
+        return self.tunnels[-1]
+
+    def check(self, method: str, url: str, key: str | None) -> int:
+        self.order.append("check")
+        return _asks_for_its_key(method, url, key)
+
+
+def _asks_for_its_key(method: str, url: str, key: str | None) -> int:
+    """An engine as it should be: closed without the key, open with it."""
+    return {None: 401, KEY: 200}.get(key, 401)
+
+
+def _key_file(tmp_path: Path, name: str = "engine.key", key: str = KEY) -> Path:
+    path = tmp_path / name
+    path.write_text(key + "\n")
+    path.chmod(0o600)
+    return path
+
+
 def _launch(tmp_path: Path):
     settings = ServeSettings(
         base=tmp_path / "base",
@@ -58,12 +121,13 @@ def _launch(tmp_path: Path):
         litellm_bin=tmp_path / "venv" / "bin" / "litellm",
         bastion="bastion.example.org",
         bastion_user="me",
-        litellm_master_key="sk-local",
+        litellm_master_key_file=_key_file(tmp_path, "litellm.key", SIDECAR_KEY),
     )
     conf = EngineConf(
         key="model-a",
         model_path=tmp_path / "weights",
         served_name="model-a",
+        api_key_file=_key_file(tmp_path),
         vllm_port=8768,
         litellm_port=4003,
         tunnel_port=18773,
@@ -83,12 +147,13 @@ def _sglang_launch(tmp_path: Path):
         litellm_bin=tmp_path / "venv" / "bin" / "litellm",
         bastion="bastion.example.org",
         bastion_user="me",
-        litellm_master_key="sk-local",
+        litellm_master_key_file=_key_file(tmp_path, "litellm.key", SIDECAR_KEY),
     )
     conf = EngineConf(
         key="model-sglang",
         model_path=tmp_path / "weights",
         served_name="model-sglang",
+        api_key_file=_key_file(tmp_path),
         vllm_port=8768,
         litellm_port=4003,
         tunnel_port=18773,
@@ -105,6 +170,7 @@ def _runner(
     *,
     health_after: int = 1,
     stop_after_starts: int = 1,
+    http_status=_asks_for_its_key,
 ):
     lines: list[str] = []
     probes = {"n": 0}
@@ -121,6 +187,7 @@ def _runner(
         ),
         clock=lambda: float(probes["n"]),
         http_get=http_get,
+        http_status=http_status,
         log=lines.append,
         idle_limit_s=3,
         poll_s=1,
@@ -230,16 +297,46 @@ def test_the_engine_runs_under_the_engine_env(tmp_path: Path):
 
 def test_the_tunnel_opens_on_first_health_under_the_real_home(tmp_path: Path):
     # Arrange
-    spawner = _Spawner()
+    spawner = _Lifetimes()
     runner, _ = _runner(tmp_path, spawner, health_after=0)
 
     # Act
     runner.run_once()
-    runner._tunnel_thread.join(timeout=5)
+    runner.stop()
     tunnel_env = next(env for argv, env in spawner.calls if argv[0] == "ssh")
 
     # Assert
     assert tunnel_env["HOME"] == str(tmp_path / "realhome")
+
+
+def test_the_tunnel_is_closed_when_the_engine_exits(tmp_path: Path):
+    # Arrange
+    spawner = _Lifetimes()
+    runner, _ = _runner(tmp_path, spawner, stop_after_starts=99)
+
+    # Act
+    runner.run_once()
+    runner.stop()
+
+    # Assert
+    assert [tunnel.end.is_set() for tunnel in spawner.tunnels] == [True]
+
+
+def test_after_a_restart_the_check_comes_before_the_tunnel_again(tmp_path: Path):
+    # Arrange
+    spawner = _Lifetimes()
+    runner, _ = _runner(
+        tmp_path, spawner, stop_after_starts=99, http_status=spawner.check
+    )
+
+    # Act
+    runner.run_once()
+    runner.run_once()
+    runner.stop()
+
+    # Assert
+    steps = [step for step, _ in itertools.groupby(spawner.order)]
+    assert steps == ["engine", "check", "tunnel"] * 2
 
 
 def test_a_ready_engine_is_announced(tmp_path: Path):
