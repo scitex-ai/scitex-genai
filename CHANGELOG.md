@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
 ### Changed (breaking)
 
 - `scitex_genai.serve` starts an engine only with a key, and every request to the
