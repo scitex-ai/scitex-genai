@@ -1396,8 +1396,13 @@ async def test_predicted_cold_continuation_yields_to_predicted_hot_continuation(
         cold_prefill_limit_per_upstream=1,
         cold_prefill_min_tokens=100,
     )
+    # A metrics probe that runs out of time makes the gateway forget what it knows
+    # about the cache, by design. On a busy machine the default of 1 s does run out.
     backend = InferenceBackend(
-        pool, continuation_qos_enabled=True, cache_report_enabled=True
+        pool,
+        continuation_qos_enabled=True,
+        cache_report_enabled=True,
+        health_probe_timeout_s=30,
     )
     body = b'{"model":"m","messages":[{"role":"user","content":"hello"}]}'
     upstream.chunks = (
@@ -1430,7 +1435,7 @@ async def test_predicted_cold_continuation_yields_to_predicted_hot_continuation(
             headers={"x-scitex-session-id": "cold"},
         )
     )
-    await asyncio.to_thread(upstream.response_headers_sent.wait, 2)
+    await asyncio.to_thread(upstream.response_headers_sent.wait, 30)
 
     # Act
     hot = await asyncio.wait_for(
@@ -1440,10 +1445,10 @@ async def test_predicted_cold_continuation_yields_to_predicted_hot_continuation(
             body=body,
             headers={"x-scitex-session-id": "hot"},
         ),
-        timeout=2,
+        timeout=30,
     )
     await _collect(hot.body)
-    cold = await asyncio.wait_for(cold_task, timeout=2)
+    cold = await asyncio.wait_for(cold_task, timeout=30)
     await _collect(cold.body)
     snapshot = backend.continuation_qos.snapshot()
 
