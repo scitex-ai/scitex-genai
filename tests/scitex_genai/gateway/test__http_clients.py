@@ -457,55 +457,102 @@ class _Listening:
         writer.close()
 
 
-@pytest.mark.parametrize("way", ["cancelled", "disconnected", "unreachable", "handoff"])
-@pytest.mark.asyncio
-async def test_the_engine_sees_the_connection_of_an_ended_request_close(way) -> None:
-    # Arrange: both requests are at the engine, which has not sent any headers.
-    engine = _Listening()
-    url = await engine.start()
-    pool = InferenceUpstreamPool.from_urls(url, capacity_per_upstream=4)
-    backend = InferenceBackend(pool, continuation_qos_enabled=True)
-    gone = asyncio.Event()
+class _TwoWaiting:
+    """Two requests on one shared client, both at an engine that has not sent any headers yet."""
 
-    async def is_gone() -> bool:
-        return gone.is_set()
+    def __init__(self) -> None:
+        self.engine = _Listening()
+        self.user_left = asyncio.Event()
 
-    async def ask(name: str, **options) -> int:
-        reply = await backend.relay(
+    async def start(self) -> _TwoWaiting:
+        url = await self.engine.start()
+        self.pool = InferenceUpstreamPool.from_urls(url, capacity_per_upstream=4)
+        self.backend = InferenceBackend(self.pool, continuation_qos_enabled=True)
+        await self.ask("known")
+        self.leaves = asyncio.create_task(self.ask("leaves"))
+        await until(lambda: ("leaves", "arrived") in self.engine.events, "the first")
+        # Straight on the shared client: no rule of the gateway ends this one.
+        client = self.backend.http.client_for(url)
+        self.stays = asyncio.create_task(
+            client.post(url, json={"input": "stays"}, timeout=MUST_HAPPEN_S)
+        )
+        await until(lambda: ("stays", "arrived") in self.engine.events, "the second")
+        return self
+
+    async def ask(self, name: str) -> None:
+        async def client_disconnected() -> bool:
+            return name == "leaves" and self.user_left.is_set()
+
+        reply = await self.backend.relay(
             "POST",
             "/v1/responses",
             body=json.dumps({"model": "m", "input": name}).encode(),
             headers={"x-scitex-session-id": name},
-            **options,
+            client_disconnected=client_disconnected,
         )
         async for _ in reply.body:
             pass
-        return reply.status_code
 
-    await ask("known")
-    leaves = asyncio.create_task(ask("leaves", client_disconnected=is_gone))
-    await until(lambda: ("leaves", "arrived") in engine.events, "the first request")
-    # Straight on the shared client: no rule of the gateway ends this one.
-    client = backend.http.client_for(url)
-    stays = asyncio.create_task(
-        client.post(url, json={"input": "stays"}, timeout=MUST_HAPPEN_S)
-    )
-    await until(lambda: ("stays", "arrived") in engine.events, "the second request")
+    async def outcome(self) -> tuple[list[str], int]:
+        """Whose connection the engine saw close, and the status the other request got after that."""
+        closed = ("leaves", "closed")
+        await until(lambda: closed in self.engine.events, "the close at the engine")
+        seen = [name for name, event in self.engine.events if event == "closed"]
+        self.engine.release.set()
+        status = (await self.stays).status_code
+        await asyncio.gather(self.leaves, return_exceptions=True)
+        return seen, status
+
+
+@pytest.mark.asyncio
+async def test_the_engine_sees_a_cancelled_request_close_and_no_other() -> None:
+    # Arrange
+    two = await _TwoWaiting().start()
 
     # Act
-    if way == "cancelled":
-        leaves.cancel()
-    elif way == "disconnected":
-        gone.set()
-    elif way == "unreachable":
-        await pool.mark_unreachable(pool.upstreams[0], reason="connection_refused")
-    else:  # a known conversation takes the place of the new one, which starts again
-        await asyncio.wait_for(ask("known"), MUST_HAPPEN_S)
-    await until(lambda: ("leaves", "closed") in engine.events, "the engine's close")
-    others = ("stays", "closed") in engine.events
-    engine.release.set()
-    status = (await stays).status_code
-    await asyncio.gather(leaves, return_exceptions=True)
+    two.leaves.cancel()
+    outcome = await two.outcome()
 
     # Assert
-    assert (others, status) == (False, 200)
+    assert outcome == (["leaves"], 200)
+
+
+@pytest.mark.asyncio
+async def test_the_engine_sees_the_request_of_a_user_who_left_close_and_no_other() -> (
+    None
+):
+    # Arrange
+    two = await _TwoWaiting().start()
+
+    # Act
+    two.user_left.set()
+    outcome = await two.outcome()
+
+    # Assert
+    assert outcome == (["leaves"], 200)
+
+
+@pytest.mark.asyncio
+async def test_an_engine_marked_unreachable_sees_the_relayed_request_close() -> None:
+    # Arrange
+    two = await _TwoWaiting().start()
+
+    # Act
+    await two.pool.mark_unreachable(two.pool.upstreams[0], reason="connection_refused")
+    outcome = await two.outcome()
+
+    # Assert
+    assert outcome == (["leaves"], 200)
+
+
+@pytest.mark.asyncio
+async def test_the_engine_sees_a_request_that_made_way_close_and_no_other() -> None:
+    # Arrange
+    two = await _TwoWaiting().start()
+
+    # Act: a known conversation takes the place of the new one, which starts again.
+    await asyncio.wait_for(two.ask("known"), MUST_HAPPEN_S)
+    outcome = await two.outcome()
+
+    # Assert
+    assert outcome == (["leaves"], 200)
