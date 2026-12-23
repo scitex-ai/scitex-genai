@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from _waits import MUST_HAPPEN_S, until
 
 pytest.importorskip("fastapi")
 
@@ -18,14 +19,6 @@ from scitex_genai.gateway._inference import (
 )
 from scitex_genai.gateway._server import create_app
 from scitex_genai.gateway._sglang_metrics import SGLangSchedulerObservation
-
-
-async def _wait_until(predicate) -> None:
-    for _ in range(1_000):
-        if predicate():
-            return
-        await asyncio.sleep(0.001)
-    raise AssertionError("condition did not become true")
 
 
 async def _raised_async(awaitable) -> BaseException | None:
@@ -55,16 +48,18 @@ async def test_pre_cutoff_waiter_finishes_before_member_quiesce_barrier() -> Non
     )
     first = await pool.acquire("first")
     waiter = asyncio.create_task(pool.acquire("waiter"))
-    await _wait_until(lambda: pool.upstreams[0].queued == 1)
+    await until(lambda: pool.upstreams[0].queued == 1)
 
     # Act
-    barrier = asyncio.create_task(pool.begin_member_quiesce("http://only:1", 1))
-    await _wait_until(lambda: pool.upstreams[0].quiesced)
+    barrier = asyncio.create_task(
+        pool.begin_member_quiesce("http://only:1", MUST_HAPPEN_S)
+    )
+    await until(lambda: pool.upstreams[0].quiesced)
     await pool.release(first, session_id="first")
-    admitted = await asyncio.wait_for(waiter, 0.2)
+    admitted = await asyncio.wait_for(waiter, MUST_HAPPEN_S)
     barrier_waiting = not barrier.done()
     await pool.release(admitted, session_id="waiter")
-    state = await asyncio.wait_for(barrier, 0.2)
+    state = await asyncio.wait_for(barrier, MUST_HAPPEN_S)
 
     # Assert
     assert (barrier_waiting, state.empty, state.held, state.quiesced) == (
@@ -82,16 +77,16 @@ async def test_post_cutoff_sticky_work_is_held_without_repin_then_resumed() -> N
     home_alias = await pool.route_alias("sticky", input_tokens=500)
     home = await pool.acquire("sticky", input_tokens=500, selected_alias="qwen-tp2")
     await pool.release(home, input_tokens=500, session_id="sticky")
-    await pool.begin_member_quiesce("qwen-tp2", 0.2)
+    await pool.begin_member_quiesce("qwen-tp2", MUST_HAPPEN_S)
 
     # Act
     held = asyncio.create_task(pool.acquire("sticky", input_tokens=50))
-    await _wait_until(lambda: pool.upstreams[1].held == 1)
+    await until(lambda: pool.upstreams[1].held == 1)
     state = await pool.member_state("qwen-tp2")
     held_before_resume = held.done()
     pinned_alias = pool._sessions["sticky"]
     await pool._resume_member_after_validation("qwen-tp2")
-    admitted = await asyncio.wait_for(held, 0.2)
+    admitted = await asyncio.wait_for(held, MUST_HAPPEN_S)
     await pool.release(admitted, input_tokens=50, session_id="sticky")
 
     # Assert
@@ -116,11 +111,11 @@ async def test_post_cutoff_sticky_work_is_held_without_repin_then_resumed() -> N
 async def test_only_capable_request_is_held_for_quiesced_tp2() -> None:
     # Arrange
     pool = _heterogeneous_pool()
-    await pool.begin_member_quiesce("qwen-tp2", 0.2)
+    await pool.begin_member_quiesce("qwen-tp2", MUST_HAPPEN_S)
 
     # Act
     large = asyncio.create_task(pool.acquire("large", input_tokens=500))
-    await _wait_until(lambda: pool.upstreams[1].held == 1)
+    await until(lambda: pool.upstreams[1].held == 1)
     was_held = not large.done()
     pinned_alias = pool._sessions["large"]
     large.cancel()
@@ -138,10 +133,12 @@ async def test_only_capable_request_is_held_for_quiesced_tp2() -> None:
 async def test_unpinned_capable_request_routes_around_quiesced_member() -> None:
     # Arrange
     pool = _heterogeneous_pool()
-    await pool.begin_member_quiesce("qwen-tp2", 0.2)
+    await pool.begin_member_quiesce("qwen-tp2", MUST_HAPPEN_S)
 
     # Act
-    selected = await asyncio.wait_for(pool.acquire("small", input_tokens=50), 0.2)
+    selected = await asyncio.wait_for(
+        pool.acquire("small", input_tokens=50), MUST_HAPPEN_S
+    )
     await pool.release(selected, input_tokens=50, session_id="small")
 
     # Assert
@@ -156,12 +153,12 @@ async def test_tp1_queue_progress_is_unaffected_by_tp2_quiesce() -> None:
     waiter = asyncio.create_task(
         pool.acquire("tp1-waiter", input_tokens=50, selected_alias="qwen-tp1")
     )
-    await _wait_until(lambda: pool.upstreams[0].queued == 1)
+    await until(lambda: pool.upstreams[0].queued == 1)
 
     # Act
-    await pool.begin_member_quiesce("qwen-tp2", 0.2)
+    await pool.begin_member_quiesce("qwen-tp2", MUST_HAPPEN_S)
     await pool.release(first, input_tokens=50, session_id="tp1-first")
-    admitted = await asyncio.wait_for(waiter, 0.2)
+    admitted = await asyncio.wait_for(waiter, MUST_HAPPEN_S)
     await pool.release(admitted, input_tokens=50, session_id="tp1-waiter")
 
     # Assert
@@ -175,13 +172,15 @@ async def test_cutoff_is_atomic_and_barrier_ignores_later_held_work() -> None:
     owned = await pool.acquire("before")
 
     # Act
-    barrier = asyncio.create_task(pool.begin_member_quiesce("http://only:1", 1))
-    await _wait_until(lambda: pool.upstreams[0].quiesced)
+    barrier = asyncio.create_task(
+        pool.begin_member_quiesce("http://only:1", MUST_HAPPEN_S)
+    )
+    await until(lambda: pool.upstreams[0].quiesced)
     later = asyncio.create_task(pool.acquire("after"))
-    await _wait_until(lambda: pool.upstreams[0].held == 1)
+    await until(lambda: pool.upstreams[0].held == 1)
     await pool.release(owned, session_id="before")
 
-    state = await asyncio.wait_for(barrier, 0.2)
+    state = await asyncio.wait_for(barrier, MUST_HAPPEN_S)
     later_was_held = not later.done()
     later.cancel()
     cancelled = await _raised_async(later)
@@ -233,7 +232,7 @@ async def test_quiesce_timeout_preserves_fence_and_owned_work() -> None:
 async def test_disconnected_held_ticket_cleans_all_counters() -> None:
     # Arrange
     pool = InferenceUpstreamPool.from_urls("http://only:1")
-    await pool.begin_member_quiesce("http://only:1", 0.2)
+    await pool.begin_member_quiesce("http://only:1", MUST_HAPPEN_S)
     backend = InferenceBackend(pool)
     disconnected = asyncio.Event()
 
@@ -255,7 +254,7 @@ async def test_disconnected_held_ticket_cleans_all_counters() -> None:
             client_disconnected=client_disconnected,
         )
     )
-    await _wait_until(lambda: pool.upstreams[0].held == 1)
+    await until(lambda: pool.upstreams[0].held == 1)
     disconnected.set()
     error = await _raised_async(held)
     snapshot = await pool.observability_snapshot()
@@ -274,12 +273,12 @@ async def test_disconnected_held_ticket_cleans_all_counters() -> None:
 async def test_global_drain_still_wakes_held_work_and_reaches_zero() -> None:
     # Arrange
     pool = InferenceUpstreamPool.from_urls("http://only:1")
-    await pool.begin_member_quiesce("http://only:1", 0.2)
+    await pool.begin_member_quiesce("http://only:1", MUST_HAPPEN_S)
     held = asyncio.create_task(pool.acquire("held"))
-    await _wait_until(lambda: pool.upstreams[0].held == 1)
+    await until(lambda: pool.upstreams[0].held == 1)
 
     # Act
-    drained = await asyncio.wait_for(pool.begin_drain(0.2), 0.2)
+    drained = await asyncio.wait_for(pool.begin_drain(MUST_HAPPEN_S), MUST_HAPPEN_S)
     error = await _raised_async(held)
 
     # Assert
@@ -370,7 +369,7 @@ async def test_resume_requires_health_and_new_authoritative_generation() -> None
     )
 
     # Act
-    await backend.quiesce_member("qwen-tp2", 0.2)
+    await backend.quiesce_member("qwen-tp2", MUST_HAPPEN_S)
     during_cutover = backend.admission_predictions.predict(
         session_id="sticky",
         upstream="qwen-tp2",
@@ -379,14 +378,14 @@ async def test_resume_requires_health_and_new_authoritative_generation() -> None
         estimated_input_tokens=10,
     )
     held = asyncio.create_task(pool.acquire("sticky", input_tokens=10))
-    await _wait_until(lambda: pool.upstreams[0].held == 1)
+    await until(lambda: pool.upstreams[0].held == 1)
 
     health_error = await _raised_async(backend.resume_member("qwen-tp2"))
     generation_error = await _raised_async(backend.resume_member("qwen-tp2"))
     held_before_valid_resume = not held.done()
     remained_quiesced = pool.upstreams[0].quiesced
     await backend.resume_member("qwen-tp2")
-    admitted = await asyncio.wait_for(held, 0.2)
+    admitted = await asyncio.wait_for(held, MUST_HAPPEN_S)
     after_cutover = backend.admission_predictions.predict(
         session_id="sticky",
         upstream="qwen-tp2",

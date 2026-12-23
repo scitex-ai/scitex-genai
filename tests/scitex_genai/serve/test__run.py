@@ -11,6 +11,8 @@ import itertools
 import threading
 from pathlib import Path
 
+from _waits import HOLD_S, MUST_HAPPEN_S
+
 from scitex_genai.serve._conf import EngineConf
 from scitex_genai.serve._ready import FAILED, READY
 from scitex_genai.serve._render import render
@@ -68,7 +70,7 @@ class _Lasting(_Proc):
         return self.rc if self.end.is_set() else None
 
     def wait(self, timeout: float | None = None) -> int:
-        self.end.wait(timeout=5)
+        self.end.wait(timeout=HOLD_S)
         return self.rc
 
     def terminate(self) -> None:
@@ -397,7 +399,7 @@ def test_run_forever_starts_the_sidecar(tmp_path: Path):
 
     # Act
     runner.run_forever()
-    runner._sidecar_thread.join(timeout=5)
+    runner._sidecar_thread.join(timeout=MUST_HAPPEN_S)
 
     # Assert
     assert spawner.argvs("litellm")[0][:2] == [

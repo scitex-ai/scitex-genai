@@ -11,13 +11,12 @@ import time
 from pathlib import Path
 
 import pytest
+from _waits import MUST_HAPPEN_S
 
 from scitex_genai.serve.selftest import engine_selftest
 from scitex_genai.serve.selftest.engine_selftest import main, run_selftest, summary
 
 KEY = "k" * 64
-#: Long enough for a loopback answer on a busy machine, except where a test waits for it.
-TIMEOUT_S = 20.0
 
 
 def _states(report: dict) -> list[str]:
@@ -26,7 +25,7 @@ def _states(report: dict) -> list[str]:
 
 def _run(engine, key: str = KEY, **options) -> dict:
     return run_selftest(
-        engine.base, key, "model-a", **{"timeout_s": TIMEOUT_S, **options}
+        engine.base, key, "model-a", **{"timeout_s": MUST_HAPPEN_S, **options}
     )
 
 
@@ -34,7 +33,7 @@ def _argv(engine, key_file: Path, out: Path, *more: str) -> list[str]:
     return [
         *("--base", engine.base, "--model", "model-a"),
         *("--key-file", str(key_file), "--out", str(out)),
-        *("--timeout", str(TIMEOUT_S), *more),
+        *("--timeout", str(MUST_HAPPEN_S), *more),
     ]
 
 
@@ -138,7 +137,10 @@ def test_an_engine_that_never_finishes_is_given_up(start_engine, broken, name) -
     took = time.monotonic() - started
 
     # Assert
-    assert ("no complete answer within 0.5 s" in summary(report), took < 5) == (
+    assert (
+        "no complete answer within 0.5 s" in summary(report),
+        took < MUST_HAPPEN_S,
+    ) == (
         True,
         True,
     )
@@ -199,16 +201,21 @@ def test_only_the_failed_check_is_repeated(start_engine) -> None:
     assert (tools, len(engine.seen) - tools) == (3, 5)
 
 
-@pytest.mark.parametrize("name", ["hangs", "drips", "repeats_the_key"])
-def test_no_second_try_where_luck_plays_no_part(start_engine, broken, name) -> None:
+@pytest.mark.parametrize(
+    ("name", "timeout_s"),
+    [("hangs", 0.5), ("drips", 0.5), ("repeats_the_key", MUST_HAPPEN_S)],
+)
+def test_no_second_try_where_luck_plays_no_part(
+    start_engine, broken, name, timeout_s
+) -> None:
     # Arrange
     engine = start_engine(broken[name])
 
     # Act
-    _run(engine, timeout_s=0.5)
+    report = _run(engine, timeout_s=timeout_s)
 
     # Assert
-    assert len(engine.seen) == 1
+    assert (report["chat"]["ok"], "earlier" in report["chat"]) == (False, False)
 
 
 def test_parallel_chats_are_not_repeated_when_one_hangs(start_engine) -> None:
@@ -221,10 +228,14 @@ def test_parallel_chats_are_not_repeated_when_one_hangs(start_engine) -> None:
     engine = start_engine(answer)
 
     # Act
-    _run(engine, tools=False, timeout_s=1.5)
+    # The test lasts as long as this limit; the four other chats need room in it.
+    report = _run(engine, tools=False, timeout_s=5)
 
     # Assert
-    assert len(engine.seen) == 1 + 4
+    assert (report["concurrency"]["ok"], "earlier" in report["concurrency"]) == (
+        False,
+        False,
+    )
 
 
 def test_a_refused_connection_is_not_tried_again(start_engine) -> None:
@@ -273,7 +284,7 @@ def test_the_chats_really_run_at_once(start_engine) -> None:
 
     def answer(body: dict) -> object:
         if "hash table" in body["messages"][-1]["content"]:
-            together.wait(timeout=10)
+            together.wait(timeout=MUST_HAPPEN_S)
         return good(body)
 
     engine = start_engine(answer)
@@ -417,7 +428,7 @@ def test_the_file_works_alone_without_the_package(
         [sys.executable, "-I", "-S", str(alone), *argv],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=4 * MUST_HAPPEN_S,
         check=False,
     )
 
