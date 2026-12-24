@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-24
+
+### Fixed
+
+- A caller that hangs up no longer blocks its conversation at an inference gateway. Many
+  clients close the connection as soon as they read `data: [DONE]`. The gateway then kept
+  the place of the request, and every further question of the same conversation waited
+  without end. The answer is now always closed when its connection ends.
+- When a caller stops in the middle of an answer, the gateway closes the connection to an
+  engine that takes no abort request (vLLM) at once, so that the engine stops. It read the
+  whole answer to its end before, and the conversation waited for that.
+
 ## [0.4.3] - 2026-12-24
 
 ### Added

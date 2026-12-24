@@ -544,6 +544,50 @@ def create_app(
 
         return app
 
+    class RelayedResponse(StreamingResponse):
+        """A streamed answer whose clean-up runs to its end when the caller hangs up.
+
+        Starlette sends the body inside a cancel scope. When the caller leaves,
+        the scope cancels again at every ``await`` that follows, so a generator
+        that awaits anything in its ``finally`` never gets through it: the place
+        of the request stayed taken, and every later question of the same
+        conversation waited without end. Many callers leave as soon as they read
+        ``data: [DONE]``. Here each step of the generator is a task of its own.
+        The scope reaches only the waiting for it.
+        """
+
+        def __init__(self, content: Any, *args: Any, **kwargs: Any) -> None:
+            super().__init__(content, *args, **kwargs)
+            self._answer = self.body_iterator
+            self._step: asyncio.Future[Any] | None = None
+            self.body_iterator = self._steps()
+
+        async def _steps(self) -> AsyncIterator[Any]:
+            while True:
+                self._step = asyncio.ensure_future(self._answer.__anext__())
+                try:
+                    piece = await asyncio.shield(self._step)
+                except StopAsyncIteration:
+                    return
+                yield piece
+
+        async def _end(self) -> None:
+            if self._step is not None:
+                self._step.cancel()  # once; nothing happens if it is done
+                await asyncio.gather(self._step, return_exceptions=True)
+            await self._answer.aclose()
+
+        async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                closing = asyncio.ensure_future(self._end())
+                closings.add(closing)
+                closing.add_done_callback(closings.discard)
+                await asyncio.shield(closing)
+
+    closings: set[Any] = set()  # kept until done: a task nobody holds may vanish
+
     if relaying:
         admin = APIRouter()
 
@@ -692,7 +736,7 @@ def create_app(
                     _error_for(path, str(exc), exc.error_type, exc.status_code),
                     exc.status_code,
                 )
-            return StreamingResponse(
+            return RelayedResponse(
                 relayed.body,
                 status_code=relayed.status_code,
                 media_type=relayed.content_type,

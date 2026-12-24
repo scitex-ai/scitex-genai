@@ -3920,10 +3920,11 @@ class InferenceBackend:
                         headers=request_headers or {},
                     )
                 )
-            if not aborted:
+            if request_id and not aborted:
                 # The pinned engine cannot be trusted to notice transport
                 # closure. Keep capacity until clean EOF when explicit abort
-                # could not be confirmed.
+                # could not be confirmed. An engine that takes no abort (vLLM)
+                # does notice: it stops when the connection closes, below.
                 release_capacity = False
                 await drain_to_eof()
                 release_capacity = True
