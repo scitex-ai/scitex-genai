@@ -433,7 +433,12 @@ def load_settings(
         )
     raw_config = load_yaml(path) if present else {}
     raw_gateway = raw_config.get("gateway", {}) if isinstance(raw_config, dict) else {}
-    unknown = sorted(set(raw_gateway) - _KNOWN) if isinstance(raw_gateway, dict) else []
+    # str(): YAML reads the names on, yes and no as true and false
+    unknown = (
+        sorted(str(name) for name in raw_gateway if name not in _KNOWN)
+        if isinstance(raw_gateway, dict)
+        else []
+    )
     if unknown:
         # admin_route or admin-routes would leave the routes open without a word.
         log.warning(f"unknown gateway settings in {path}, ignored: {', '.join(unknown)}")

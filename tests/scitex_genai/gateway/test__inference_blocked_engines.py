@@ -25,7 +25,7 @@ KEY = {"authorization": "Bearer relay-secret"}
 
 
 @contextmanager
-def _engine(port=0, models_take_s=0.0, name="engine"):
+def _engine(port=0, models_take_s=0.0, answer_takes_s=0.0, name="engine"):
     """A made-up engine; yields its port and the list of questions it got."""
     asked = []
 
@@ -45,6 +45,7 @@ def _engine(port=0, models_take_s=0.0, name="engine"):
         def do_POST(self):
             self.rfile.read(int(self.headers["content-length"]))
             asked.append(self.path)
+            time.sleep(answer_takes_s)
             self._answer()
 
         def log_message(self, *_args):
@@ -75,11 +76,11 @@ async def _serving(backend):
         yield client
 
 
-def _backend(*ports):
+def _backend(*ports, **options):
     pool = InferenceUpstreamPool.from_urls(
         [f"http://127.0.0.1:{p}" for p in ports], token_capacity_per_upstream=None
     )
-    return InferenceBackend(pool, unreachable_cooldown_s=0.2)
+    return InferenceBackend(pool, unreachable_cooldown_s=0.2, **options)
 
 
 async def _ask(client, n=0, model="m"):
@@ -188,6 +189,81 @@ async def test_outside_provider_is_tried_again_after_the_pause():
 
 
 @pytest.mark.asyncio
+async def test_engine_comes_back_with_continuation_qos():
+    # Arrange
+    gone = await _free_port()
+    with _engine() as (steady, _):
+        async with _serving(_backend(gone, steady, continuation_qos_enabled=True)) as client:
+            for n in range(4):
+                await _ask(client, n)
+            with _engine(gone) as (_, asked):
+                await asyncio.sleep(1.8)
+                # Act
+                for n in range(10, 22):
+                    await _ask(client, n)
+    # Assert
+    assert len(asked) >= 4
+
+
+@pytest.mark.asyncio
+async def test_health_does_not_cut_off_a_busy_engine():
+    # Arrange
+    with _engine(models_take_s=1.5, answer_takes_s=3.0) as (port, _):
+        async with _serving(_backend(port)) as client:
+            question = asyncio.create_task(_ask(client))
+            await asyncio.sleep(0.3)
+            # Act
+            await client.get("/health")
+            status = await question
+    # Assert
+    assert status == 200
+
+
+@pytest.mark.asyncio
+async def test_health_takes_out_an_engine_that_hangs():
+    # Arrange
+    with _engine(models_take_s=9.0, answer_takes_s=9.0) as (port, _):
+        async with _serving(_backend(port)) as client:
+            question = asyncio.create_task(_ask(client))
+            await asyncio.sleep(0.3)
+            started = time.monotonic()
+            # Act
+            await client.get("/health")
+            status = await question
+            took = time.monotonic() - started
+    # Assert
+    assert (status >= 500, took < 8.0) == (True, True)
+
+
+@pytest.mark.asyncio
+async def test_watcher_outlives_a_probe_that_raises():
+    # Arrange
+    gone = await _free_port()
+    calls = []
+
+    async def probe(url, timeout_s, **_extra):
+        from scitex_genai.gateway._health import probe_upstream
+
+        calls.append(url)
+        if len(calls) == 1:
+            raise RuntimeError("made up")
+        return await probe_upstream(url, timeout_s=timeout_s)
+
+    with _engine() as (steady, _):
+        backend = _backend(gone, steady)
+        backend._health_probe = probe
+        async with _serving(backend) as client:
+            for n in range(4):
+                await _ask(client, n)
+            with _engine(gone):
+                # Act
+                await asyncio.sleep(3.6)
+                back = next(m for m in backend.pool.upstreams if str(gone) in m.base_url).reachable
+    # Assert
+    assert back is True
+
+
+@pytest.mark.asyncio
 async def test_watchers_end_with_the_gateway():
     # Arrange
     backend = _backend(await _free_port())
@@ -197,6 +273,18 @@ async def test_watchers_end_with_the_gateway():
         watchers = list(backend._return_watchers.values())
     # Assert
     assert [w.done() for w in watchers] == [True]
+
+
+def test_a_setting_that_is_no_text_does_not_stop_the_gateway(tmp_path):
+    # Arrange
+    from scitex_genai.gateway._settings import load_settings
+
+    path = tmp_path / "config.yaml"
+    path.write_text("gateway:\n  port: 8771\n  on: 1\n  5: 1\n")
+    # Act
+    settings = load_settings(path)
+    # Assert
+    assert settings.port == 8771
 
 
 def test_unknown_setting_is_named(tmp_path, caplog):

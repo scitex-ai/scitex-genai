@@ -93,7 +93,7 @@ def _http_json(
         except (json.JSONDecodeError, KeyError, TypeError):
             message = str(exc.reason)
         if exc.code == 404:
-            message += " (gateway.admin_routes: false leaves these routes out)"
+            message += " (the settings of this gateway may leave out /admin/*: gateway.admin_routes)"
         raise DrainError(f"gateway refused drain: HTTP {exc.code}: {message}") from exc
     except (OSError, urllib.error.URLError, json.JSONDecodeError) as exc:
         raise DrainError(
