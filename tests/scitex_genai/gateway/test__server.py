@@ -24,6 +24,7 @@ from scitex_genai.gateway._inference import InferenceBackend, InferenceUpstreamP
 from scitex_genai.gateway._server import (
     _build_uvicorn_server,
     _codex_responses_payload,
+    _supported,
     create_app,
 )
 
@@ -1408,8 +1409,20 @@ async def test_rollout_sigterm_drains_admitted_and_queued_without_503(
     ) == (True, 200, 200, 2, True)
 
 
+def test_an_older_uvicorn_gets_no_notice_period() -> None:
+    # Arrange
+    class OlderConfig:
+        def __init__(self, app, port=0): ...
+
+    # Act
+    kwargs = _supported(OlderConfig, {"port": 1, "timeout_lame_duck": 10})
+
+    # Assert
+    assert kwargs == {"port": 1}
+
+
 @pytest.mark.asyncio
-async def test_rollout_sigterm_sends_a_kept_connection_to_the_next_gateway(
+async def test_rollout_sigterm_tells_a_kept_connection_to_connect_again(
     upstream_factory,
 ) -> None:
     # Arrange: a caller whose connection stays open between two questions
@@ -1420,7 +1433,7 @@ async def test_rollout_sigterm_sends_a_kept_connection_to_the_next_gateway(
         host="127.0.0.1",
         port=0,
         log_level="warning",
-        timeout_lame_duck=1,
+        timeout_lame_duck=3,
     )
     serve_task = asyncio.create_task(server.serve())
     await until(lambda: server.started)
