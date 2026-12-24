@@ -611,3 +611,29 @@ def test_install_unit_reports_where_the_key_was_stored(
 
     # Assert
     assert str(default_secrets_path()) in capsys.readouterr().err
+
+
+def test_a_rollout_stop_finishes_waiting_questions_and_lets_connections_go(
+    gateway_key_env, tmp_path
+) -> None:
+    # Arrange
+    gateway_key_env("test-key")
+    calls = []
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "gateway:\n"
+        "  inference_upstreams:\n"
+        "    - {label: a, url: 'http://127.0.0.1:18773', token_capacity: 1000}\n"
+    )
+
+    # Act
+    main(
+        ["--config", str(config), "--graceful-rollout-shutdown"],
+        server_runner=lambda app, **kwargs: calls.append(kwargs),
+    )
+
+    # Assert
+    assert (
+        calls[0]["close_admission_on_shutdown"],
+        calls[0]["timeout_lame_duck"],
+    ) == (False, 10)

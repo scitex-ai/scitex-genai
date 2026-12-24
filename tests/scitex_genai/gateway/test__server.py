@@ -1409,6 +1409,47 @@ async def test_rollout_sigterm_drains_admitted_and_queued_without_503(
 
 
 @pytest.mark.asyncio
+async def test_rollout_sigterm_sends_a_kept_connection_to_the_next_gateway(
+    upstream_factory,
+) -> None:
+    # Arrange: a caller whose connection stays open between two questions
+    pool = InferenceUpstreamPool.from_urls(upstream_factory().url)
+    server = _build_uvicorn_server(
+        create_app(InferenceBackend(pool), api_key="relay-secret"),
+        close_admission_on_shutdown=False,
+        host="127.0.0.1",
+        port=0,
+        log_level="warning",
+        timeout_lame_duck=1,
+    )
+    serve_task = asyncio.create_task(server.serve())
+    await until(lambda: server.started)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    ask = {
+        "url": "/v1/messages",
+        "json": _relay_body(),
+        "headers": {"x-api-key": "relay-secret"},
+    }
+
+    # Act
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as client:
+        before = await client.post(**ask)
+        server.handle_exit(signal.SIGTERM, None)
+        server._captured_signals.clear()
+        await until(lambda: server.server_state.lame_duck)
+        after = await client.post(**ask)
+        await asyncio.wait_for(serve_task, MUST_HAPPEN_S)
+
+    # Assert
+    assert (
+        before.status_code,
+        before.headers.get("connection"),
+        after.status_code,
+        after.headers.get("connection"),
+    ) == (200, None, 200, "close")
+
+
+@pytest.mark.asyncio
 async def test_health_and_operator_status_expose_exact_gateway_incarnation(
     upstream_factory,
 ) -> None:
