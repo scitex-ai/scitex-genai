@@ -213,10 +213,11 @@ To replace one member without stopping work on the rest of the pool, call the
 authenticated ``POST /admin/members/{alias}/quiesce?timeout_s=1800``. The
 admission lock establishes one atomic cutoff. Work already admitted on that
 member may finish. Requests queued for it, later sticky requests, and requests
-that only that member can fit wait for it at most five seconds from the cutoff.
-After that, or at once when its engine is known to be away, they move to another
-member that can take them; if there is none, the caller gets a 503 of type
-``upstream_maintenance`` with ``Retry-After``. New unpinned work that another
+that only that member can fit wait for it, for a limited time. If another member
+can take them, they move there five seconds after the cutoff, or at once when the
+engine is known to be away. If none can, they wait up to 170 seconds from the
+cutoff, so that a planned engine change is survived; then the caller gets a 503
+of type ``upstream_maintenance`` with ``Retry-After``. New unpinned work that another
 member can fit routes around it. A successful barrier ignores held post-cutoff work and waits
 only for the member's pre-cutoff ``in_flight`` and ``queued`` counts to reach
 zero. A 409 timeout leaves both the member fence and all work intact.

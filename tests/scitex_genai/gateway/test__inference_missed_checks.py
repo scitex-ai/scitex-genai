@@ -175,9 +175,9 @@ async def test_a_refused_connection_closes_the_engine_at_once():
             engine.shutdown()
             engine.server_close()
             # Act
-            after = await _health(client)
+            after = await client.get("/health")
     # Assert
-    assert (before, after) == (200, 503)
+    assert (before, after.status_code, after.json()["active_members"]) == (200, 503, 0)
 
 
 @pytest.mark.asyncio

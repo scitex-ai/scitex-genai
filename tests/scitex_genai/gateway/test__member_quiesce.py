@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import math
 import threading
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -17,7 +16,6 @@ from scitex_genai.gateway._health import UpstreamReachability
 from scitex_genai.gateway._inference import (
     InferenceBackend,
     InferenceMemberResumeError,
-    InferenceUpstream,
     InferenceUpstreamPool,
     _ClientDisconnected,
     request_session_key,
@@ -425,11 +423,13 @@ async def test_resume_requires_health_and_new_authoritative_generation() -> None
 
 
 @asynccontextmanager
-async def _gateway(*urls, capacity=4):
-    """A gateway whose held questions wait only briefly for a member in maintenance."""
+async def _gateway(*urls, capacity=4, sole_hold_s=0.5):
+    """A gateway whose questions wait only briefly for a member in maintenance."""
     pool = InferenceUpstreamPool.from_urls(list(urls), capacity_per_upstream=capacity)
     pool.member_hold_s = 0.2
-    app = create_app(InferenceBackend(pool), api_key="secret")
+    pool.sole_member_hold_s = sole_hold_s
+    backend = InferenceBackend(pool, health_probe_timeout_s=MUST_HAPPEN_S)
+    app = create_app(backend, api_key="secret")
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
@@ -445,7 +445,7 @@ async def _gateway(*urls, capacity=4):
             )
             return await asyncio.wait_for(question, 10)
 
-        yield pool, ask
+        yield backend, ask
 
 
 def _is_retryable(answer: httpx.Response) -> bool:
@@ -457,12 +457,13 @@ def _is_retryable(answer: httpx.Response) -> bool:
 
 
 @pytest.mark.asyncio
-async def test_a_question_for_the_only_member_in_maintenance_is_refused_soon(
+async def test_a_question_for_the_only_member_is_refused_at_the_limit(
     upstream_factory,
 ) -> None:
     # Arrange
     only = upstream_factory()
-    async with _gateway(only.url) as (pool, ask):
+    async with _gateway(only.url) as (backend, ask):
+        pool = backend.pool
         await pool.begin_member_quiesce(only.url, MUST_HAPPEN_S)
         # Act
         answer = await ask("a")
@@ -476,7 +477,8 @@ async def test_a_stopped_member_in_maintenance_is_refused_the_same_way(
 ) -> None:
     # Arrange
     only = upstream_factory()
-    async with _gateway(only.url) as (pool, ask):
+    async with _gateway(only.url) as (backend, ask):
+        pool = backend.pool
         await pool.begin_member_quiesce(only.url, MUST_HAPPEN_S)
         only.close()
         # Act
@@ -491,7 +493,8 @@ async def test_a_conversation_leaves_its_member_in_maintenance_for_a_healthy_one
 ) -> None:
     # Arrange
     home, other = upstream_factory(), upstream_factory()
-    async with _gateway(home.url, other.url) as (pool, ask):
+    async with _gateway(home.url, other.url, sole_hold_s=MUST_HAPPEN_S) as (backend, ask):
+        pool = backend.pool
         pool._sessions[request_session_key({"x-scitex-session-id": "a"})] = home.url
         await ask("a")
         await pool.begin_member_quiesce(home.url, MUST_HAPPEN_S)
@@ -514,7 +517,8 @@ async def test_a_queued_question_does_not_wait_for_a_member_in_maintenance(
     release = threading.Event()
     busy = upstream_factory(block_until=release, block_path="/v1/chat/completions")
     urls = [busy.url, upstream_factory().url][:members]
-    async with _gateway(*urls, capacity=1) as (pool, ask):
+    async with _gateway(*urls, capacity=1) as (backend, ask):
+        pool = backend.pool
         for session in ("running", "waiting"):
             key = request_session_key({"x-scitex-session-id": session})
             pool._sessions[key] = busy.url
@@ -540,16 +544,43 @@ async def test_a_queued_question_does_not_wait_for_a_member_in_maintenance(
 
 
 @pytest.mark.asyncio
-async def test_a_pool_may_hold_questions_without_a_limit() -> None:
+async def test_a_held_question_survives_a_change_of_the_only_engine(
+    upstream_factory,
+) -> None:
     # Arrange
-    pool = InferenceUpstreamPool(
-        [InferenceUpstream(alias="http://only:1")], member_hold_s=math.inf
-    )
-    await pool.begin_member_quiesce("http://only:1", MUST_HAPPEN_S)
-    held = asyncio.create_task(pool.acquire("held"))
-    await until(lambda: pool.upstreams[0].held == 1)
-    # Act
-    await pool._resume_member_after_validation("http://only:1")
-    admitted = await asyncio.wait_for(held, MUST_HAPPEN_S)
+    only = upstream_factory(engine_generation="1" * 32)
+    async with _gateway(only.url, sole_hold_s=MUST_HAPPEN_S) as (backend, ask):
+        member = backend.pool.upstreams[0]
+        await backend.quiesce_member(only.url, MUST_HAPPEN_S)
+        held = asyncio.create_task(ask("a"))
+        await until(lambda: member.held == 1)
+        await backend.pool.mark_unreachable(member, reason="connection_refused")
+        await asyncio.sleep(0.4)  # longer than with another member
+        waited = not held.done()
+        # Act
+        only.engine_generation = "2" * 32
+        await backend.resume_member(only.url)
+        answer = await held
     # Assert
-    assert admitted.alias == "http://only:1"
+    assert (waited, answer.status_code) == (True, 200)
+
+
+@pytest.mark.asyncio
+async def test_a_question_asked_while_the_only_engine_is_away_is_held(
+    upstream_factory,
+) -> None:
+    # Arrange
+    only = upstream_factory()
+    async with _gateway(only.url, sole_hold_s=MUST_HAPPEN_S) as (backend, ask):
+        member = backend.pool.upstreams[0]
+        await backend.pool.begin_member_quiesce(only.url, MUST_HAPPEN_S)
+        only.close()
+        await backend.probe_upstreams()
+        # Act
+        question = asyncio.create_task(ask("a"))
+        await until(lambda: member.held == 1 or question.done())
+        held = (member.reachable, question.done())
+        question.cancel()
+        await _raised_async(question)
+    # Assert
+    assert held == (False, False)

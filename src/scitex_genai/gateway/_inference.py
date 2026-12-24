@@ -172,10 +172,10 @@ WAIT_FOR_HOME_S = 170.0
 WAIT_SLICE_S = 5.0
 
 #: How long after a member went into maintenance its queued and held requests
-#: still wait for it. Enough for a short interruption; a new engine takes minutes,
-#: and a caller that waits so long only reaches its own timeout.
+#: still wait for it when another member can take them. Without another member they
+#: wait up to ``WAIT_FOR_HOME_S``, so that a planned engine change is survived.
 DEFAULT_MEMBER_HOLD_S = 5.0
-#: What a caller is told to wait when only a member in maintenance could serve it.
+#: What a caller is told to wait when a maintenance lasts longer than that.
 MAINTENANCE_RETRY_AFTER_S = 30.0
 
 #: The last event of an answer, besides ``data: [DONE]``: Messages, then Responses.
@@ -1033,9 +1033,10 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
         cold_prefill_min_tokens: int | None = None,
         session_state: GatewaySessionState | None = None,
         member_hold_s: float = DEFAULT_MEMBER_HOLD_S,
+        sole_member_hold_s: float = WAIT_FOR_HOME_S,
     ) -> None:
-        if member_hold_s < 0:
-            raise ValueError("member_hold_s must be >= 0")
+        if member_hold_s < 0 or sole_member_hold_s < 0:
+            raise ValueError("member_hold_s and sole_member_hold_s must be >= 0")
         if capacity_per_upstream < 1:
             raise ValueError("capacity_per_upstream must be >= 1")
         if max_queue_size < 0:
@@ -1066,6 +1067,7 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
             if token_capacity_per_upstream is not None:
                 upstream.token_capacity = token_capacity_per_upstream
         self.member_hold_s = member_hold_s
+        self.sole_member_hold_s = sole_member_hold_s
         self.max_queue_size = max_queue_size
         self.max_admission_bypasses = max_admission_bypasses
         self.priority_aging_s = priority_aging_s
@@ -1188,7 +1190,7 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
             selected = self._select_for_input_locked(
                 session_id, set(exclude or ()), input_tokens=input_tokens
             )
-            self._refuse_in_maintenance_locked(selected)
+            self._refuse_in_maintenance_locked(selected, input_tokens, exclude)
             self._remember_route(session_id, selected.alias)
             return selected.alias
 
@@ -1340,12 +1342,17 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
             else:
                 selected = self._by_alias(selected_alias)
                 if selected is not None:
-                    self._refuse_in_maintenance_locked(selected)
+                    self._refuse_in_maintenance_locked(selected, input_tokens, excluded)
                 if (
                     selected is None
                     or selected.alias in excluded
-                    or selected.reachable is False
-                    or (not selected.quiesced and selected.cooldown_until > time.time())
+                    or (
+                        not selected.quiesced
+                        and (
+                            selected.reachable is False
+                            or selected.cooldown_until > time.time()
+                        )
+                    )
                 ):
                     # Never apply a cache prediction to a different upstream.
                     raise InferenceAdmissionError(
@@ -1391,7 +1398,7 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
             )
             was_held = selected.quiesced
             if was_held:
-                await self._hold_ticket_locked(selected, ticket)
+                await self._hold_ticket_locked(selected, ticket, excluded)
                 # Resume promotes the ticket into the ordinary queue under this
                 # same lock. From here it obeys all existing capacity/QoS rules.
             if not was_held and (
@@ -1427,8 +1434,7 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
                         raise InferenceAdmissionError(
                             "Inference gateway is shutting down"
                         )
-                    if selected.reachable is False:
-                        self._refuse_in_maintenance_locked(selected)
+                    if selected.reachable is False and not selected.quiesced:
                         raise InferenceMemberUnavailable(
                             selected.alias, selected.unreachable_reason
                         )
@@ -1452,16 +1458,13 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
                         )
                         self._queue_time_samples += 1
                         return selected
-                    self._refuse_in_maintenance_locked(selected)
+                    hold_left_s = self._refuse_in_maintenance_locked(
+                        selected, input_tokens, excluded
+                    )
                     cooldown_s = max(0.0, selected.cooldown_until - now)
                     # ``None`` waits until something changes.
-                    limits = [s for s in (cooldown_s, self._hold_left_s(selected)) if s]
-                    try:
-                        await asyncio.wait_for(
-                            self._admission.wait(), min(limits, default=None)
-                        )
-                    except asyncio.TimeoutError:
-                        pass
+                    limits = [s for s in (cooldown_s, hold_left_s) if s]
+                    await self._wait_for_change_locked(min(limits, default=None))
             finally:
                 if queued and ticket in waiters:
                     waiters.remove(ticket)
@@ -1469,28 +1472,62 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
                     selected.input_tokens_queued -= input_tokens
                     self._admission.notify_all()
 
-    def _hold_left_s(self, member: InferenceUpstream) -> float | None:
-        """How long requests may still wait for a quiesced member; None: no limit."""
+    async def _wait_for_change_locked(self, limit_s: float | None) -> None:
+        """Wait until admission changes, at most ``limit_s``.
+
+        Not ``asyncio.wait_for``: before Python 3.12 it can swallow a cancellation
+        that comes together with a change, and a caller that is gone would go on
+        waiting and could still get a place.
+        """
+        if limit_s is None:
+            await self._admission.wait()
+            return
+
+        async def wake() -> None:
+            await asyncio.sleep(limit_s)
+            async with self._admission:
+                self._admission.notify_all()
+
+        timer = asyncio.create_task(wake())
+        try:
+            await self._admission.wait()
+        finally:
+            timer.cancel()
+
+    def _refuse_in_maintenance_locked(
+        self,
+        member: InferenceUpstream,
+        input_tokens: int,
+        excluded: set[str] | None,
+    ) -> float | None:
+        """Refuse a request that has waited enough for a quiesced member.
+
+        Otherwise return how long it may still wait; None: no maintenance, no limit.
+        """
         if not member.quiesced:
             return None
-        return member.quiesced_at + self.member_hold_s - time.monotonic()
-
-    def _refuse_in_maintenance_locked(self, member: InferenceUpstream) -> None:
-        """Do not start to wait for a member whose maintenance is not a short one."""
-        hold_left_s = self._hold_left_s(member)
-        if hold_left_s is not None and (hold_left_s <= 0 or member.reachable is False):
-            raise self._in_maintenance(member)
-
-    @staticmethod
-    def _in_maintenance(member: InferenceUpstream) -> InferenceMemberInMaintenance:
-        return InferenceMemberInMaintenance(
-            member.alias, retry_after_s=MAINTENANCE_RETRY_AFTER_S
+        now = time.time()
+        movable = any(
+            other is not member
+            and other.alias not in (excluded or ())
+            and not other.quiesced
+            and other.reachable is not False
+            and other.cooldown_until <= now
+            and (other.token_capacity is None or input_tokens <= other.token_capacity)
+            for other in self.upstreams
         )
+        limit_s = self.member_hold_s if movable else self.sole_member_hold_s
+        left_s = member.quiesced_at + limit_s - time.monotonic()
+        if left_s <= 0 or (movable and member.reachable is False):
+            raise InferenceMemberInMaintenance(
+                member.alias, retry_after_s=MAINTENANCE_RETRY_AFTER_S
+            )
+        return left_s
 
     async def _hold_ticket_locked(
-        self, member: InferenceUpstream, ticket: _PoolTicket
+        self, member: InferenceUpstream, ticket: _PoolTicket, excluded: set[str]
     ) -> None:
-        """Hold post-cutoff work, for a short time, outside the bounded active queue."""
+        """Hold post-cutoff work, for a limited time, outside the bounded active queue."""
         held = self._held_waiters[member.alias]
         ticket.queued_at = time.monotonic()
         ticket.block_reason = "member-quiesced"
@@ -1502,13 +1539,10 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
             while ticket in held:
                 if self._closing:
                     raise InferenceAdmissionError("Inference gateway is shutting down")
-                hold_left_s = self._hold_left_s(member)
-                if hold_left_s is not None and hold_left_s <= 0:
-                    raise self._in_maintenance(member)
-                try:
-                    await asyncio.wait_for(self._admission.wait(), hold_left_s)
-                except asyncio.TimeoutError:
-                    pass
+                hold_left_s = self._refuse_in_maintenance_locked(
+                    member, ticket.input_tokens, excluded
+                )
+                await self._wait_for_change_locked(hold_left_s)
         finally:
             if ticket in held:
                 held.remove(ticket)
@@ -2788,18 +2822,18 @@ class InferenceBackend:
             )
             self._health_failures[upstream.alias] = failures
             enough = failures >= self.health_failure_threshold
-            observations.append(
-                replace(observed, ready=not enough, consecutive_failures=failures)
-            )
             late = observed.reason == "timeout"
-            if (
-                observed.reachable
-                or upstream.reachable is False
+            closes = not observed.reachable and (
+                upstream.reachable is False
                 or observed.reason == CONNECTION_REFUSED
                 # An engine that never passed a check has no trust to lose: a new
                 # gateway with a wrong engine key must not call itself ready.
                 or (not late and (enough or upstream.reachable is None))
-            ):
+            )
+            observations.append(
+                replace(observed, ready=not enough, consecutive_failures=failures)
+            )
+            if observed.reachable or closes:
                 settled.append(((upstream, generation), observed))
             else:
                 # Also when it looks idle: a request that still waits for the engine's

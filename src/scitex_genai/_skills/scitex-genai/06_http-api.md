@@ -55,7 +55,8 @@ one second. Two consecutive failed probes are required before an engine is close
 and the gateway returns HTTP 503 with `status: degraded`; the first failure is
 exposed immediately as an observation without flapping readiness, and the gateway
 repeats that probe by itself. A refused connection, and an engine that never passed
-a probe, close at once. The response keeps
+a probe, close at once: `/health` then returns 503 at that first failure if no other
+engine is left, and the member is not `active`. The response keeps
 configuration, admission eligibility, observed reachability, effective
 readiness, and their intersection (`active`) separate. Each member includes a
 content-free reason, latency, and UTC observation timestamp; credentials and

@@ -75,7 +75,7 @@ class InferenceMemberInMaintenance(InferenceAdmissionError):
     """503: this request's inference member was taken out for maintenance.
 
     The relay first tries another member; the caller sees this one only when no
-    other member can take the request.
+    other member can take the request and the maintenance lasts too long.
     """
 
     error_type = "upstream_maintenance"
