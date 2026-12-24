@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import scitex_logging as slogging
 from scitex_config import ScitexConfig, get_scitex_dir, load_yaml
 
 from ._admission import CacheAdmissionSettings
@@ -74,6 +75,16 @@ OPENCODE_SERVE_ENV = "SCITEX_GENAI_OPENCODE_SERVE_URL"
 OPENCODE_SERVE_TIMEOUT_ENV = "SCITEX_GENAI_SERVE_TIMEOUT_S"
 RETIRED_UPSTREAM_ENVS = ("HOIST_UPSTREAM", "SCITEX_GATEWAY_INFERENCE_UPSTREAMS")
 _MISSING = object()
+#: Every name that may stand under ``gateway`` (retired ones are refused by name below).
+_KNOWN = {value.split(".", 1)[1] for name, value in list(globals().items()) if name.startswith("KEY_")} | {
+    "cache_admission",
+    "inference_upstream",
+    "inference_token_capacity_per_upstream",
+    "inference_cold_prefill_limit_per_upstream",
+    "inference_cold_prefill_min_tokens",
+}
+
+log = slogging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -422,6 +433,15 @@ def load_settings(
         )
     raw_config = load_yaml(path) if present else {}
     raw_gateway = raw_config.get("gateway", {}) if isinstance(raw_config, dict) else {}
+    # str(): YAML reads the names on, yes and no as true and false
+    unknown = (
+        sorted(str(name) for name in raw_gateway if name not in _KNOWN)
+        if isinstance(raw_gateway, dict)
+        else []
+    )
+    if unknown:
+        # admin_route or admin-routes would leave the routes open without a word.
+        log.warning(f"unknown gateway settings in {path}, ignored: {', '.join(unknown)}")
     retired_envs = [name for name in RETIRED_UPSTREAM_ENVS if os.getenv(name, "")]
     if retired_envs:
         raise ValueError(

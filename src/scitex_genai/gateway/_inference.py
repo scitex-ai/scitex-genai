@@ -140,6 +140,15 @@ UNREACHABLE_COOLDOWN_S = 30.0
 #: only refuses requests after the engine is back; this short one keeps a burst
 #: of requests from all trying the dead address.
 SOLE_UPSTREAM_COOLDOWN_S = 1.0
+#: A blocked member is asked again by a watcher of its own: after its cooldown,
+#: then with pauses that double up to this bound.
+MAX_RETURN_PAUSE_S = 30.0
+#: How long an engine may take for ``/v1/models`` before it counts as away, when
+#: it is let back in and when it is taken out in the middle of its work. Longer
+#: than an ordinary health probe: under load an engine may need more than a
+#: second. Both must be the same, or a slow engine goes in and out all the time
+#: and loses its running requests each time.
+RETURN_PROBE_TIMEOUT_S = 5.0
 #: How long a conversation stays pinned to a home upstream that just went out
 #: of rotation before it may be re-placed on another. Above the ~90 s a vLLM
 #: engine takes to reload after a crash (measured 2026-09-05, Qwen pair), so a
@@ -1676,6 +1685,12 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
             self._set_reachability_locked(member, reachable=False, reason=reason)
             self._admission.notify_all()
 
+    async def allow_trial(self, member: InferenceUpstream) -> None:
+        """Unblock a member nobody may probe: the next request is the test."""
+        async with self._admission:
+            member.reachable = None
+            self._admission.notify_all()
+
     async def wait_until_unreachable(self, alias: str, generation: int) -> str:
         """Wait until a request's member crosses an unreachable boundary."""
         async with self._admission:
@@ -2188,6 +2203,7 @@ class InferenceBackend:
         health_probe: Callable[[str, float], Awaitable[UpstreamReachability]]
         | None = None,
         health_cache_ttl_s: float = DEFAULT_HEALTH_CACHE_TTL_S,
+        unreachable_cooldown_s: float | None = None,
         health_failure_threshold: int = DEFAULT_HEALTH_FAILURE_THRESHOLD,
         continuation_qos_enabled: bool = DEFAULT_CONTINUATION_QOS_ENABLED,
         continuation_qos_max_retries: int = DEFAULT_CONTINUATION_QOS_MAX_RETRIES,
@@ -2288,6 +2304,9 @@ class InferenceBackend:
             "reason": "no-authoritative-engine-generation-or-metrics-contract",
         }
         self._cleanup_reapers: set[asyncio.Task[None]] = set()
+        self._return_watchers: dict[str, asyncio.Task[None]] = {}
+        self._absence_checks: dict[str, asyncio.Task[None]] = {}
+        self._cooldown_override_s = unreachable_cooldown_s
         self.http = HttpClients()
 
     def observe_backend_scheduler(
@@ -2550,10 +2569,9 @@ class InferenceBackend:
     async def _ask_blocked_upstreams_again(self) -> None:
         """Before a request is refused because every upstream is blocked: are they still away?
 
-        A failed connection blocks a member until a health probe sees it. Probes
-        came only from callers of ``/health``, so a gateway nobody polls stayed
-        closed for good after one failed connection. A member that is not blocked
-        takes the request without this; the probe is shared and briefly cached.
+        Each blocked member has a watcher (``_wait_for_return``), whose pauses
+        grow. A request that would be refused does not wait for the next one.
+        The probe is shared and briefly cached.
         """
         if not self.active_health_probe:
             return
@@ -2564,49 +2582,135 @@ class InferenceBackend:
             return
         await self.probe_upstreams()
 
+    def _watch_for_return(self, member: InferenceUpstream) -> None:
+        """Have a blocked member asked again until it answers; one watcher each."""
+        running = self._return_watchers.get(member.alias)
+        if running is None or running.done():
+            self._return_watchers[member.alias] = asyncio.create_task(
+                self._wait_for_return(member)
+            )
+
+    async def _wait_for_return(self, member: InferenceUpstream) -> None:
+        """Ask one blocked member, and only it, until it is back.
+
+        A failed connection blocks a member until a probe sees it answer. Probes
+        came only from callers of ``/health``. A gateway nobody polls lost each
+        member for good at its first failed connection, without an error as long
+        as another member was left. ``/health`` is no substitute here: it asks
+        the working members too, and a busy one that misses its short limit
+        loses the requests it is answering.
+        """
+        pause = max(member.cooldown_until - time.time(), SOLE_UPSTREAM_COOLDOWN_S)
+        failed_before = False
+        while True:
+            await asyncio.sleep(pause)
+            if member.reachable is not False:
+                return
+            if not self.active_health_probe:
+                await self.pool.allow_trial(member)
+                return
+            snapshot = [
+                entry
+                for entry in await self.pool.cooldown_snapshot()
+                if entry[0] is member
+            ]
+            try:
+                observed = await self._probe(member, RETURN_PROBE_TIMEOUT_S)
+            except Exception as exc:  # noqa: BLE001
+                # The watcher is the only way back: it must outlive a bad probe.
+                if not failed_before:
+                    self._note(f"[pool] {member.alias} probe failed: {type(exc).__name__}")
+                failed_before = True
+                pause = min(pause * 2, MAX_RETURN_PAUSE_S)
+                continue
+            # An answer from before a new failure says nothing about now.
+            still = snapshot[0][1] == member.cooldown_generation
+            if observed.reachable and still:
+                await self.pool.reconcile_reachability(snapshot, [observed])
+                self._note(f"[pool] {member.alias} answers again: back in rotation")
+                return
+            pause = min(pause * 2, MAX_RETURN_PAUSE_S)
+
+    def _check_absence(self, member: InferenceUpstream) -> None:
+        """Give a late member the longer time before it is taken out."""
+        running = self._absence_checks.get(member.alias)
+        if running is None or running.done():
+            self._absence_checks[member.alias] = asyncio.create_task(
+                self._take_out_if_absent(member)
+            )
+
+    async def _take_out_if_absent(self, member: InferenceUpstream) -> None:
+        """Taking a member out fails its running requests: only if it is really away."""
+        snapshot = [
+            entry
+            for entry in await self.pool.cooldown_snapshot()
+            if entry[0] is member
+        ]
+        observed = await self._probe(member, RETURN_PROBE_TIMEOUT_S)
+        # A check from before a failure says nothing about the engine that came back.
+        outdated = snapshot[0][1] != member.cooldown_generation
+        if observed.reachable or member.reachable is False or outdated:
+            return
+        await self.pool.reconcile_reachability(snapshot, [observed])
+        self._watch_for_return(member)
+
+    async def _probe(
+        self, member: InferenceUpstream, timeout_s: float
+    ) -> UpstreamReachability:
+        """One bounded probe of one member; changes nothing."""
+        started = time.monotonic()
+        url = member.base_url
+        # The probe asks /v1/models, which an engine with a key answers only to its key; a wrong key shows here
+        # as http_status_401. Without a key file a probe passed in by the caller keeps its form.
+        try:
+            extra = (
+                {"headers": engine_headers({}, member.api_key_file)}
+                if member.api_key_file
+                else {}
+            )
+        except EngineKeyError:
+            return unusable_key_reachability(started, monotonic=time.monotonic)
+
+        async def request_observation() -> UpstreamReachability:
+            if self._health_probe is not None:
+                return await self._health_probe(url, timeout_s, **extra)
+            return await probe_upstream(
+                url, timeout_s=timeout_s, client=self.http.client_for(url), **extra
+            )
+
+        try:
+            return await asyncio.wait_for(request_observation(), timeout=timeout_s)
+        except asyncio.TimeoutError:
+            return timed_out_reachability(started, monotonic=time.monotonic)
+
     async def _probe_upstreams_fresh(self) -> list[UpstreamReachability]:
         """Run one bounded probe generation and reconcile authoritative success."""
-
-        async def run(member: InferenceUpstream) -> UpstreamReachability:
-            started = time.monotonic()
-            url = member.base_url
-            # The probe asks /v1/models, which an engine with a key answers only to its key; a wrong key shows here
-            # as http_status_401. Without a key file a probe passed in by the caller keeps its form.
-            try:
-                extra = (
-                    {"headers": engine_headers({}, member.api_key_file)}
-                    if member.api_key_file
-                    else {}
-                )
-            except EngineKeyError:
-                return unusable_key_reachability(started, monotonic=time.monotonic)
-
-            async def request_observation() -> UpstreamReachability:
-                if self._health_probe is not None:
-                    return await self._health_probe(
-                        url, self.health_probe_timeout_s, **extra
-                    )
-                return await probe_upstream(
-                    url,
-                    timeout_s=self.health_probe_timeout_s,
-                    client=self.http.client_for(url),
-                    **extra,
-                )
-
-            try:
-                return await asyncio.wait_for(
-                    request_observation(), timeout=self.health_probe_timeout_s
-                )
-            except asyncio.TimeoutError:
-                return timed_out_reachability(started, monotonic=time.monotonic)
-
         snapshot = await self.pool.cooldown_snapshot()
         raw_observations = list(
             await asyncio.gather(
-                *(run(upstream) for upstream in self.pool.upstreams)
+                *(
+                    self._probe(upstream, self.health_probe_timeout_s)
+                    for upstream in self.pool.upstreams
+                )
             )
         )
-        await self.pool.reconcile_reachability(snapshot, raw_observations)
+        settled = []
+        for (upstream, generation), observed in zip(
+            snapshot, raw_observations, strict=True
+        ):
+            late = not observed.reachable and observed.reason == "timeout"
+            # Also when it looks idle: a request that still waits for the engine's
+            # load, up to a second at a slow engine, is not counted as running.
+            if late and upstream.reachable is not False:
+                self._check_absence(upstream)
+            else:
+                settled.append(((upstream, generation), observed))
+        await self.pool.reconcile_reachability(
+            [entry for entry, _ in settled], [observed for _, observed in settled]
+        )
+        for upstream in self.pool.upstreams:
+            if upstream.reachable is False:
+                self._watch_for_return(upstream)
         observations = []
         for upstream, observed in zip(
             self.pool.upstreams, raw_observations, strict=True
@@ -3387,12 +3491,15 @@ class InferenceBackend:
                             cold_prefill=cold_prefill,
                             request_observation=request_observation,
                         )
+                        await self.pool.cool_down(upstream, self._unreachable_cooldown_s)
+                        self._watch_for_return(upstream)
                         raise InferenceAdmissionError(
                             "Upstream request state is unknown after transport "
                             "failure; capacity remains reserved because abort "
                             "could not be confirmed"
                         ) from exc
                     await self.pool.cool_down(upstream, self._unreachable_cooldown_s)
+                    self._watch_for_return(upstream)
                     self._note(
                         f"[relay] conv={routing_session[:8] or '-'} <- {upstream.alias} "
                         f"no response ({exc.__class__.__name__}) after "
@@ -3729,6 +3836,8 @@ class InferenceBackend:
 
     @property
     def _unreachable_cooldown_s(self) -> float:
+        if self._cooldown_override_s is not None:
+            return self._cooldown_override_s
         alone = len(self.pool.upstreams) == 1
         return SOLE_UPSTREAM_COOLDOWN_S if alone else UNREACHABLE_COOLDOWN_S
 
@@ -3954,7 +4063,11 @@ class InferenceBackend:
 
     async def close(self) -> None:
         """Stop admission and wake requests waiting for capacity."""
-        tasks = tuple(self._cleanup_reapers)
+        tasks = (
+            *self._cleanup_reapers,
+            *self._return_watchers.values(),
+            *self._absence_checks.values(),
+        )
         for task in tasks:
             task.cancel()
         if tasks:

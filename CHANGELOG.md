@@ -15,12 +15,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- An inference gateway comes back by itself after a failed connection. When no engine
-  had answered, it refused every request until somebody called `/health`, however long
-  the engines had been back. It now asks them again before it refuses, after a pause of
-  30 seconds, or of one second if there is only one engine.
+- An engine comes back into an inference gateway by itself after a failed connection.
+  Before, it stayed out until somebody called `/health`, however long it had been back:
+  a gateway with one engine refused every request, one with several quietly lost their
+  capacity. Each blocked engine is now asked alone, after 30 seconds (one second if it
+  is the only one) and then with growing pauses. A gateway to an outside provider, which
+  not even `/health` opened again, tries the next request after the pause.
 - A key with a non-ASCII character is refused with 401. It gave 500.
+- A call of `/health` no longer cuts off the requests an engine is answering because the
+  engine took more than one second for the test. An engine that is late gets five
+  seconds before it counts as away. A refused connection still takes it out at once.
 - `/openapi.json`, the list of all routes, is no longer served without a key.
+- Unknown names under `gateway` in the settings file are named in a warning, and
+  `restart-unit` says why it cannot drain when the admin routes are left out.
 
 ### Changed
 
