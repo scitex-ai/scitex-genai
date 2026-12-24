@@ -2,11 +2,14 @@
 
 import asyncio
 import hmac
+import inspect
 import json
 import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
+
+import scitex_logging as slogging
 
 from ._anthropic import (
     AnthropicStreamTranslator,
@@ -27,6 +30,26 @@ from ._inference import (
 )
 from ._opencode import OpenCodeBackend
 from ._secrets import resolve_gateway_key
+
+log = slogging.getLogger(__name__)
+
+
+def _supported(config: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Leave out the notice period where uvicorn is older than 0.57 (Python 3.10).
+
+    The gateway then still finishes its answers at a stop, but closes connections that
+    callers keep open without telling them. Better than not starting at all.
+    """
+    if (
+        "timeout_lame_duck" not in kwargs
+        or "timeout_lame_duck" in inspect.signature(config).parameters
+    ):
+        return kwargs
+    log.warning(
+        "this uvicorn has no timeout_lame_duck (needs 0.57): at a stop, connections "
+        "that callers keep open are closed without notice"
+    )
+    return {k: v for k, v in kwargs.items() if k != "timeout_lame_duck"}
 
 
 def _build_uvicorn_server(
@@ -53,7 +76,9 @@ def _build_uvicorn_server(
                 await backend.close()
             await super().shutdown(sockets)
 
-    return AdmissionAwareServer(uvicorn.Config(app, **kwargs))
+    return AdmissionAwareServer(
+        uvicorn.Config(app, **_supported(uvicorn.Config, kwargs))
+    )
 
 
 def run_uvicorn(app: Any, **kwargs: Any) -> None:
@@ -126,9 +151,7 @@ def _codex_responses_payload(body: dict[str, Any]) -> dict[str, Any]:
         for item in value:
             if isinstance(item, dict) and isinstance(item.get("content"), str):
                 content_type = (
-                    "output_text"
-                    if item.get("role") == "assistant"
-                    else "input_text"
+                    "output_text" if item.get("role") == "assistant" else "input_text"
                 )
                 item = {
                     **item,
@@ -278,7 +301,9 @@ def create_app(
 
     def authorized(request: Request) -> bool:
         # As bytes: a str with a non-ASCII character is a TypeError, not a refusal.
-        return hmac.compare_digest(_request_token(request).encode(), expected_key.encode())
+        return hmac.compare_digest(
+            _request_token(request).encode(), expected_key.encode()
+        )
 
     @app.get("/health")
     async def health() -> Any:
@@ -460,7 +485,11 @@ def create_app(
                         "finish_reason": "stop",
                     }
                 ],
-                "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                "usage": {
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                },
             }
             if body.get("stream") is True:
                 chunk_id = completion["id"]
@@ -470,9 +499,7 @@ def create_app(
 
                 def _chunk(payload: dict[str, Any]) -> str:
                     return (
-                        "data: "
-                        + json.dumps(payload, separators=(",", ":"))
-                        + "\n\n"
+                        "data: " + json.dumps(payload, separators=(",", ":")) + "\n\n"
                     )
 
                 async def stream_opencode() -> AsyncIterator[str]:
@@ -801,9 +828,7 @@ def create_app(
 
             async def stream_response() -> AsyncIterator[str]:
                 try:
-                    async for event in backend.stream(
-                        payload, session_id=session_id
-                    ):
+                    async for event in backend.stream(payload, session_id=session_id):
                         event_type = str(event.get("type", "message"))
                         data = json.dumps(event, separators=(",", ":"))
                         yield f"event: {event_type}\ndata: {data}\n\n"

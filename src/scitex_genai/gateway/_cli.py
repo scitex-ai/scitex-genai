@@ -76,6 +76,11 @@ INSTALL_ROLLOUT = "install-rollout-units"
 ROLLOUT = "rollout-generation"
 ROLLBACK = "rollback-generation"
 
+# A caller that keeps its connection open would stay with the stopping gateway for as long as
+# it goes on asking. For this long the gateway still answers, and every answer tells the caller
+# to open a new connection, which leads to the next gateway.
+ROLLOUT_LAME_DUCK_S = 10
+
 log = slogging.getLogger(__name__)
 
 
@@ -625,6 +630,7 @@ def main(
     server_kwargs: dict[str, object] = {**listen, "log_level": args.log_level}
     if args.graceful_rollout_shutdown:
         server_kwargs["close_admission_on_shutdown"] = False
+        server_kwargs["timeout_lame_duck"] = ROLLOUT_LAME_DUCK_S
     (server_runner or run_uvicorn)(app, **server_kwargs)
 
 

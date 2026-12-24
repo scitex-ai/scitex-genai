@@ -24,6 +24,7 @@ from scitex_genai.gateway._inference import InferenceBackend, InferenceUpstreamP
 from scitex_genai.gateway._server import (
     _build_uvicorn_server,
     _codex_responses_payload,
+    _supported,
     create_app,
 )
 
@@ -1406,6 +1407,59 @@ async def test_rollout_sigterm_drains_admitted_and_queued_without_503(
         len(upstream.requests),
         serve_task.done(),
     ) == (True, 200, 200, 2, True)
+
+
+def test_an_older_uvicorn_gets_no_notice_period() -> None:
+    # Arrange
+    class OlderConfig:
+        def __init__(self, app, port=0): ...
+
+    # Act
+    kwargs = _supported(OlderConfig, {"port": 1, "timeout_lame_duck": 10})
+
+    # Assert
+    assert kwargs == {"port": 1}
+
+
+@pytest.mark.asyncio
+async def test_rollout_sigterm_tells_a_kept_connection_to_connect_again(
+    upstream_factory,
+) -> None:
+    # Arrange: a caller whose connection stays open between two questions
+    pool = InferenceUpstreamPool.from_urls(upstream_factory().url)
+    server = _build_uvicorn_server(
+        create_app(InferenceBackend(pool), api_key="relay-secret"),
+        close_admission_on_shutdown=False,
+        host="127.0.0.1",
+        port=0,
+        log_level="warning",
+        timeout_lame_duck=3,
+    )
+    serve_task = asyncio.create_task(server.serve())
+    await until(lambda: server.started)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    ask = {
+        "url": "/v1/messages",
+        "json": _relay_body(),
+        "headers": {"x-api-key": "relay-secret"},
+    }
+
+    # Act
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as client:
+        before = await client.post(**ask)
+        server.handle_exit(signal.SIGTERM, None)
+        server._captured_signals.clear()
+        await until(lambda: server.server_state.lame_duck)
+        after = await client.post(**ask)
+        await asyncio.wait_for(serve_task, MUST_HAPPEN_S)
+
+    # Assert
+    assert (
+        before.status_code,
+        before.headers.get("connection"),
+        after.status_code,
+        after.headers.get("connection"),
+    ) == (200, None, 200, "close")
 
 
 @pytest.mark.asyncio

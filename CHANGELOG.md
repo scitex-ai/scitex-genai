@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-24
+
+### Fixed
+
+- A gateway stopped with `--graceful-rollout-shutdown` lets go of connections that callers
+  keep open. A caller that went on asking could stay with the old gateway, and an idle
+  connection was closed without notice, which could hit the next question. The old
+  gateway now answers for ten more seconds and tells each caller to connect again. This
+  needs uvicorn 0.57 (Python 3.11); with an older one the gateway stops as before and
+  says so in its log.
+
 ## [0.4.4] - 2026-12-24
 
 ### Fixed
