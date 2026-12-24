@@ -17,7 +17,6 @@ under supervision, reloads the user manager and enables it (see ``_unit``)::
 from __future__ import annotations
 
 import argparse
-import logging
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -528,7 +527,7 @@ def main(
     if args.request_log == "summary":
         summary = RequestLogSummary(log.info)
         for name in HTTP_LOGGERS:
-            logging.getLogger(name).addFilter(summary)
+            slogging.getLogger(name).addFilter(summary)
     journal = summary.journal if summary is not None else log.info
     if settings.opencode_serve_url:
         backend = OpenCodeBackend(
@@ -656,7 +655,7 @@ def main(
     finally:
         if summary is not None:
             for name in HTTP_LOGGERS:
-                logging.getLogger(name).removeFilter(summary)
+                slogging.getLogger(name).removeFilter(summary)
 
 
 if __name__ == "__main__":
