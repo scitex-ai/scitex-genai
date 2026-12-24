@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-25
+
+### Added
+
+- `scitex-genai-gateway --request-log summary`: one line a minute with counts (sent,
+  complete, not complete, HTTP errors, slowest answer) instead of several lines for every
+  request, which wear an SSD on a busy gateway. Faults, reroutes, pool changes and the
+  first of each refusal are still written at once. The default stays `every`.
+
 ## [0.4.6] - 2026-12-24
 
 ### Fixed

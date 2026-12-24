@@ -68,6 +68,7 @@ still closed.
 | `--port` | `8765` | HTTP bind port. |
 | `--codex-base-url` | `https://chatgpt.com/backend-api` | Codex-compatible upstream base URL. |
 | `--log-level` | `info` | Uvicorn log level. |
+| `--request-log` | `every` | `summary`: one line a minute with counts; faults are still written at once. |
 
 The command requires `SCITEX_GENAI_GATEWAY_API_KEY`. Account locations come
 from `~/.scitex/agent-container/accounts/openai/*/auth.json` when that store
