@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import threading
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from scitex_genai.gateway._health import UpstreamReachability
 from scitex_genai.gateway._inference import (
     InferenceBackend,
     InferenceMemberResumeError,
+    InferenceUpstream,
     InferenceUpstreamPool,
     _ClientDisconnected,
     request_session_key,
@@ -535,3 +537,19 @@ async def test_a_queued_question_does_not_wait_for_a_member_in_maintenance(
         answer.status_code == 200 if members == 2 else _is_retryable(answer),
         finished.status_code,
     ) == (True, 200)
+
+
+@pytest.mark.asyncio
+async def test_a_pool_may_hold_questions_without_a_limit() -> None:
+    # Arrange
+    pool = InferenceUpstreamPool(
+        [InferenceUpstream(alias="http://only:1")], member_hold_s=math.inf
+    )
+    await pool.begin_member_quiesce("http://only:1", MUST_HAPPEN_S)
+    held = asyncio.create_task(pool.acquire("held"))
+    await until(lambda: pool.upstreams[0].held == 1)
+    # Act
+    await pool._resume_member_after_validation("http://only:1")
+    admitted = await asyncio.wait_for(held, MUST_HAPPEN_S)
+    # Assert
+    assert admitted.alias == "http://only:1"

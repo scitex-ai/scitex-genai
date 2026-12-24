@@ -71,6 +71,24 @@ class InferenceAdmissionError(UpstreamError):
         super().__init__(message, status_code=503)
 
 
+class InferenceMemberInMaintenance(InferenceAdmissionError):
+    """503: this request's inference member was taken out for maintenance.
+
+    The relay first tries another member; the caller sees this one only when no
+    other member can take the request.
+    """
+
+    error_type = "upstream_maintenance"
+
+    def __init__(self, alias: str, *, retry_after_s: float) -> None:
+        self.alias = alias
+        self.retry_after_s = retry_after_s
+        super().__init__(
+            f"Inference member {alias} is in maintenance and no other member can "
+            f"take this request; retry after {retry_after_s:.0f}s"
+        )
+
+
 class InferenceMemberUnavailable(GatewayError):
     """A queued ticket's selected inference member became unreachable."""
 

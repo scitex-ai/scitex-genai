@@ -16,6 +16,8 @@ DEFAULT_HEALTH_PROBE_TIMEOUT_S = 1.0
 LOCAL_INFERENCE_HEALTH_PATH = "/v1/models"
 #: Reason reported for an engine whose key file is missing or does not hold one key.
 ENGINE_KEY_UNUSABLE = "EngineKeyUnusable"
+#: Reason reported when nothing listens at the engine's address any more.
+CONNECTION_REFUSED = "connection_refused"
 
 
 @dataclass(frozen=True)
@@ -119,7 +121,7 @@ async def probe_upstream(
         reason = "timeout"
     except httpx.ConnectError as exc:
         reason = (
-            "connection_refused" if _is_connection_refused(exc) else "connection_error"
+            CONNECTION_REFUSED if _is_connection_refused(exc) else "connection_error"
         )
     except httpx.InvalidURL:
         reason = "invalid_url"

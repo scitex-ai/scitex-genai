@@ -74,12 +74,14 @@ from ._engine_key import EngineKeyError, engine_headers
 from ._errors import (
     HomeMemberReloading,
     InferenceAdmissionError,
+    InferenceMemberInMaintenance,
     InferenceMemberUnavailable,
     NoAccountAvailable,
     UpstreamReloading,
     UpstreamUnreachable,
 )
 from ._health import (
+    CONNECTION_REFUSED,
     DEFAULT_HEALTH_PROBE_TIMEOUT_S,
     ENGINE_KEY_UNUSABLE,
     UpstreamReachability,
@@ -149,6 +151,9 @@ MAX_RETURN_PAUSE_S = 30.0
 #: second. Both must be the same, or a slow engine goes in and out all the time
 #: and loses its running requests each time.
 RETURN_PROBE_TIMEOUT_S = 5.0
+#: How long after a check that failed at once the engine is asked again. A check
+#: that timed out already took its time.
+MISSED_CHECK_PAUSE_S = 1.0
 #: How long a conversation stays pinned to a home upstream that just went out
 #: of rotation before it may be re-placed on another. Above the ~90 s a vLLM
 #: engine takes to reload after a crash (measured 2026-09-05, Qwen pair), so a
@@ -165,6 +170,16 @@ WAIT_FOR_HOME_S = 170.0
 #: One sleep slice while waiting; the pool's retry hint is capped to this so a
 #: home that comes back early is used early.
 WAIT_SLICE_S = 5.0
+
+#: How long after a member went into maintenance its queued and held requests
+#: still wait for it. Enough for a short interruption; a new engine takes minutes,
+#: and a caller that waits so long only reaches its own timeout.
+DEFAULT_MEMBER_HOLD_S = 5.0
+#: What a caller is told to wait when only a member in maintenance could serve it.
+MAINTENANCE_RETRY_AFTER_S = 30.0
+
+#: The last event of an answer, besides ``data: [DONE]``: Messages, then Responses.
+_LAST_EVENTS = ("message_stop", "response.completed", "response.incomplete")
 
 #: Never forwarded. The script dropped the first three; ``transfer-encoding``
 #: joins them because the server has already de-chunked the body it hands us.
@@ -198,6 +213,11 @@ def _headers_for(
         # Its name is what the pool reports as the reason (httpx is an optional extra, hence made here).
         unusable = type(ENGINE_KEY_UNUSABLE, (httpx.ConnectError,), {})
         raise unusable(f"{upstream.alias}: {exc}") from exc
+
+
+def _pause_after(missed: UpstreamReachability) -> float:
+    """The time until an engine that missed this check is asked again."""
+    return 0.0 if missed.reason == "timeout" else MISSED_CHECK_PAUSE_S
 
 
 def _refused_key(upstream: "InferenceUpstream", status: int) -> dict[str, str]:
@@ -290,6 +310,8 @@ class ResponseTokenReport:
     host_cached_tokens: int | None = None
     storage_cached_tokens: int | None = None
     storage_backend: str | None = None
+    #: The last event of a streamed answer was seen; only the end of the body is left.
+    ended: bool = False
     _buffer: bytearray = field(default_factory=bytearray, repr=False)
     _line_buffer: bytearray = field(default_factory=bytearray, repr=False)
 
@@ -305,7 +327,9 @@ class ResponseTokenReport:
             line = raw_line.strip()
             if line.startswith(b"data:"):
                 candidate = line[5:].strip()
-                if candidate and candidate != b"[DONE]":
+                if candidate == b"[DONE]":
+                    self.ended = True
+                elif candidate:
                     self._parse(candidate)
         if len(self._line_buffer) > 1_048_576:
             self._line_buffer.clear()
@@ -328,6 +352,8 @@ class ResponseTokenReport:
             return
         if not isinstance(payload, dict):
             return
+        if payload.get("type") in _LAST_EVENTS:
+            self.ended = True
         usage = payload.get("usage")
         if isinstance(usage, dict):
             self.input_tokens = _integer(
@@ -845,6 +871,8 @@ class InferenceUpstream:
     cooldown_generation: int = 0
     #: Operator cutover gate. Existing owned work drains; later work is held.
     quiesced: bool = False
+    #: When it was last quiesced, on the monotonic clock.
+    quiesced_at: float = 0.0
     held: int = 0
     input_tokens_held: int = 0
     #: ``None`` before the first control-plane probe, then authoritative.
@@ -1004,7 +1032,10 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
         cold_prefill_limit_per_upstream: int | None = None,
         cold_prefill_min_tokens: int | None = None,
         session_state: GatewaySessionState | None = None,
+        member_hold_s: float = DEFAULT_MEMBER_HOLD_S,
     ) -> None:
+        if member_hold_s < 0:
+            raise ValueError("member_hold_s must be >= 0")
         if capacity_per_upstream < 1:
             raise ValueError("capacity_per_upstream must be >= 1")
         if max_queue_size < 0:
@@ -1034,6 +1065,7 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
             upstream.capacity = capacity_per_upstream
             if token_capacity_per_upstream is not None:
                 upstream.token_capacity = token_capacity_per_upstream
+        self.member_hold_s = member_hold_s
         self.max_queue_size = max_queue_size
         self.max_admission_bypasses = max_admission_bypasses
         self.priority_aging_s = priority_aging_s
@@ -1156,6 +1188,7 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
             selected = self._select_for_input_locked(
                 session_id, set(exclude or ()), input_tokens=input_tokens
             )
+            self._refuse_in_maintenance_locked(selected)
             self._remember_route(session_id, selected.alias)
             return selected.alias
 
@@ -1306,6 +1339,8 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
                 )
             else:
                 selected = self._by_alias(selected_alias)
+                if selected is not None:
+                    self._refuse_in_maintenance_locked(selected)
                 if (
                     selected is None
                     or selected.alias in excluded
@@ -1393,6 +1428,7 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
                             "Inference gateway is shutting down"
                         )
                     if selected.reachable is False:
+                        self._refuse_in_maintenance_locked(selected)
                         raise InferenceMemberUnavailable(
                             selected.alias, selected.unreachable_reason
                         )
@@ -1416,14 +1452,14 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
                         )
                         self._queue_time_samples += 1
                         return selected
+                    self._refuse_in_maintenance_locked(selected)
                     cooldown_s = max(0.0, selected.cooldown_until - now)
+                    # ``None`` waits until something changes.
+                    limits = [s for s in (cooldown_s, self._hold_left_s(selected)) if s]
                     try:
-                        if cooldown_s:
-                            await asyncio.wait_for(
-                                self._admission.wait(), timeout=cooldown_s
-                            )
-                        else:
-                            await self._admission.wait()
+                        await asyncio.wait_for(
+                            self._admission.wait(), min(limits, default=None)
+                        )
                     except asyncio.TimeoutError:
                         pass
             finally:
@@ -1433,10 +1469,28 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
                     selected.input_tokens_queued -= input_tokens
                     self._admission.notify_all()
 
+    def _hold_left_s(self, member: InferenceUpstream) -> float | None:
+        """How long requests may still wait for a quiesced member; None: no limit."""
+        if not member.quiesced:
+            return None
+        return member.quiesced_at + self.member_hold_s - time.monotonic()
+
+    def _refuse_in_maintenance_locked(self, member: InferenceUpstream) -> None:
+        """Do not start to wait for a member whose maintenance is not a short one."""
+        hold_left_s = self._hold_left_s(member)
+        if hold_left_s is not None and (hold_left_s <= 0 or member.reachable is False):
+            raise self._in_maintenance(member)
+
+    @staticmethod
+    def _in_maintenance(member: InferenceUpstream) -> InferenceMemberInMaintenance:
+        return InferenceMemberInMaintenance(
+            member.alias, retry_after_s=MAINTENANCE_RETRY_AFTER_S
+        )
+
     async def _hold_ticket_locked(
         self, member: InferenceUpstream, ticket: _PoolTicket
     ) -> None:
-        """Hold post-cutoff work without consuming the bounded active queue."""
+        """Hold post-cutoff work, for a short time, outside the bounded active queue."""
         held = self._held_waiters[member.alias]
         ticket.queued_at = time.monotonic()
         ticket.block_reason = "member-quiesced"
@@ -1448,7 +1502,13 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
             while ticket in held:
                 if self._closing:
                     raise InferenceAdmissionError("Inference gateway is shutting down")
-                await self._admission.wait()
+                hold_left_s = self._hold_left_s(member)
+                if hold_left_s is not None and hold_left_s <= 0:
+                    raise self._in_maintenance(member)
+                try:
+                    await asyncio.wait_for(self._admission.wait(), hold_left_s)
+                except asyncio.TimeoutError:
+                    pass
         finally:
             if ticket in held:
                 held.remove(ticket)
@@ -1838,6 +1898,7 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
                 raise KeyError(alias)
             if not member.quiesced:
                 member.quiesced = True
+                member.quiesced_at = time.monotonic()
                 self._member_quiesces_total += 1
                 if on_cutoff is not None:
                     on_cutoff()
@@ -2626,31 +2687,54 @@ class InferenceBackend:
             # An answer from before a new failure says nothing about now.
             still = snapshot[0][1] == member.cooldown_generation
             if observed.reachable and still:
+                self._health_failures[member.alias] = 0
                 await self.pool.reconcile_reachability(snapshot, [observed])
                 self._note(f"[pool] {member.alias} answers again: back in rotation")
                 return
             pause = min(pause * 2, MAX_RETURN_PAUSE_S)
 
-    def _check_absence(self, member: InferenceUpstream) -> None:
-        """Give a late member the longer time before it is taken out."""
+    def _check_absence(self, member: InferenceUpstream, pause_s: float) -> None:
+        """Ask a member that missed a check again before it is taken out."""
         running = self._absence_checks.get(member.alias)
         if running is None or running.done():
             self._absence_checks[member.alias] = asyncio.create_task(
-                self._take_out_if_absent(member)
+                self._take_out_if_absent(member, pause_s)
             )
 
-    async def _take_out_if_absent(self, member: InferenceUpstream) -> None:
-        """Taking a member out fails its running requests: only if it is really away."""
+    async def _take_out_if_absent(
+        self, member: InferenceUpstream, pause_s: float = 0.0
+    ) -> None:
+        """Taking a member out fails its running requests: only if it is really away.
+
+        That is after ``health_failure_threshold`` misses in a row, or as soon as the
+        connection is refused. Here a check has the longer time.
+        """
         snapshot = [
             entry
             for entry in await self.pool.cooldown_snapshot()
             if entry[0] is member
         ]
-        observed = await self._probe(member, RETURN_PROBE_TIMEOUT_S)
-        # A check from before a failure says nothing about the engine that came back.
-        outdated = snapshot[0][1] != member.cooldown_generation
-        if observed.reachable or member.reachable is False or outdated:
-            return
+        misses = self._health_failures[member.alias]
+        while True:
+            await asyncio.sleep(pause_s)
+            observed = await self._probe(member, RETURN_PROBE_TIMEOUT_S)
+            # A check from before a failure says nothing about the engine that came back.
+            outdated = snapshot[0][1] != member.cooldown_generation
+            if member.reachable is False or outdated:
+                return
+            if observed.reachable:
+                self._health_failures[member.alias] = 0
+                return
+            if self._health_failures[member.alias] < misses:
+                return  # another check was good meanwhile
+            self._health_failures[member.alias] += 1
+            misses = self._health_failures[member.alias]
+            if (
+                observed.reason == CONNECTION_REFUSED
+                or misses >= self.health_failure_threshold
+            ):
+                break
+            pause_s = _pause_after(observed)
         await self.pool.reconcile_reachability(snapshot, [observed])
         self._watch_for_return(member)
 
@@ -2695,38 +2779,38 @@ class InferenceBackend:
             )
         )
         settled = []
+        observations = []
         for (upstream, generation), observed in zip(
             snapshot, raw_observations, strict=True
         ):
-            late = not observed.reachable and observed.reason == "timeout"
-            # Also when it looks idle: a request that still waits for the engine's
-            # load, up to a second at a slow engine, is not counted as running.
-            if late and upstream.reachable is not False:
-                self._check_absence(upstream)
-            else:
+            failures = (
+                0 if observed.reachable else self._health_failures[upstream.alias] + 1
+            )
+            self._health_failures[upstream.alias] = failures
+            enough = failures >= self.health_failure_threshold
+            observations.append(
+                replace(observed, ready=not enough, consecutive_failures=failures)
+            )
+            late = observed.reason == "timeout"
+            if (
+                observed.reachable
+                or upstream.reachable is False
+                or observed.reason == CONNECTION_REFUSED
+                # An engine that never passed a check has no trust to lose: a new
+                # gateway with a wrong engine key must not call itself ready.
+                or (not late and (enough or upstream.reachable is None))
+            ):
                 settled.append(((upstream, generation), observed))
+            else:
+                # Also when it looks idle: a request that still waits for the engine's
+                # load, up to a second at a slow engine, is not counted as running.
+                self._check_absence(upstream, _pause_after(observed))
         await self.pool.reconcile_reachability(
             [entry for entry, _ in settled], [observed for _, observed in settled]
         )
         for upstream in self.pool.upstreams:
             if upstream.reachable is False:
                 self._watch_for_return(upstream)
-        observations = []
-        for upstream, observed in zip(
-            self.pool.upstreams, raw_observations, strict=True
-        ):
-            failures = (
-                0 if observed.reachable else self._health_failures[upstream.alias] + 1
-            )
-            self._health_failures[upstream.alias] = failures
-            ready = observed.reachable or failures < self.health_failure_threshold
-            observations.append(
-                replace(
-                    observed,
-                    ready=ready,
-                    consecutive_failures=failures,
-                )
-            )
         return observations
 
     def _note(self, line: str) -> None:
@@ -2925,6 +3009,7 @@ class InferenceBackend:
         failures: list[str] = []
         waited = 0.0
         replay_count = 0
+        maintenance: InferenceMemberInMaintenance | None = None
         continuation_handoff: _ContinuationHandoff | None = None
         handed_to_stream = False
         try:
@@ -3032,6 +3117,14 @@ class InferenceBackend:
                         body=_empty_body(),
                         feedback_headers=feedback_headers,
                     )
+                except InferenceMemberInMaintenance as exc:
+                    attempted.add(exc.alias)
+                    maintenance = exc
+                    self._note(
+                        f"[relay] conv={routing_session[:8] or '-'} not waiting for "
+                        f"{exc.alias}: in maintenance"
+                    )
+                    continue
                 except InferenceMemberUnavailable as exc:
                     attempted.add(exc.alias)
                     failures.append(str(exc))
@@ -3567,6 +3660,8 @@ class InferenceBackend:
                         request_observation=request_observation,
                     ),
                 )
+            if maintenance is not None:
+                raise maintenance
             raise UpstreamUnreachable(self._refusal(failures))
         except asyncio.CancelledError:
             self.request_lifecycle.disconnected(
@@ -3879,6 +3974,7 @@ class InferenceBackend:
         next_chunk: asyncio.Task[bytes] | None = None
         release_capacity = True
         token_report = ResponseTokenReport()
+        answered = False  # the caller was sent the answer up to its last event
 
         async def drain_to_eof() -> None:
             nonlocal next_chunk
@@ -3897,6 +3993,7 @@ class InferenceBackend:
                 token_report.feed(first_chunk)
                 sent += len(first_chunk)
                 yield first_chunk
+                answered = token_report.ended
             while True:
                 next_chunk = asyncio.create_task(anext(stream))
                 try:
@@ -3908,9 +4005,14 @@ class InferenceBackend:
                 token_report.feed(chunk)
                 sent += len(chunk)
                 yield chunk
+                answered = token_report.ended
             self.continuation_qos.mark_successful(successful_session)
         except (asyncio.CancelledError, GeneratorExit):
-            outcome = "client_disconnected"
+            if answered:
+                # Many callers hang up at the last event instead of the end of the body.
+                self.continuation_qos.mark_successful(successful_session)
+            else:
+                outcome = "client_disconnected"
             aborted = False
             if request_id:
                 aborted = await asyncio.shield(
