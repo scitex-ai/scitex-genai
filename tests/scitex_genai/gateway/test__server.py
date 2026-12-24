@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import signal
@@ -11,6 +12,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import pytest_asyncio
+import uvicorn
 from _waits import MUST_HAPPEN_S, until
 
 # The gateway app is FastAPI-based (`create_app` resolves fastapi lazily);
@@ -983,7 +985,7 @@ async def test_relay_health_degrades_after_consecutive_unreachable_observations(
         503,
         503,
         False,
-        True,
+        False,  # a refused connection closes the member at once
         1,
         "degraded",
         "no_inference_upstream_reachable",
@@ -1421,6 +1423,10 @@ def test_an_older_uvicorn_gets_no_notice_period() -> None:
     assert kwargs == {"port": 1}
 
 
+@pytest.mark.skipif(
+    "timeout_lame_duck" not in inspect.signature(uvicorn.Config).parameters,
+    reason="needs uvicorn 0.57, which needs Python 3.11",
+)
 @pytest.mark.asyncio
 async def test_rollout_sigterm_tells_a_kept_connection_to_connect_again(
     upstream_factory,

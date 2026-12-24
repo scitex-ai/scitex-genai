@@ -51,9 +51,12 @@ claude
 For a local inference-upstream gateway, `GET /health` actively probes every
 configured server's fast `/v1/models` control-plane route with a one-second
 end-to-end bound. Concurrent callers share one probe and reuse its result for
-one second. Two consecutive failed probe generations are required before the
-gateway returns HTTP 503 with `status: degraded`; the first failure is exposed
-immediately as an observation without flapping readiness. The response keeps
+one second. Two consecutive failed probes are required before an engine is closed
+and the gateway returns HTTP 503 with `status: degraded`; the first failure is
+exposed immediately as an observation without flapping readiness, and the gateway
+repeats that probe by itself. A refused connection, and an engine that never passed
+a probe, close at once: `/health` then returns 503 at that first failure if no other
+engine is left, and the member is not `active`. The response keeps
 configuration, admission eligibility, observed reachability, effective
 readiness, and their intersection (`active`) separate. Each member includes a
 content-free reason, latency, and UTC observation timestamp; credentials and

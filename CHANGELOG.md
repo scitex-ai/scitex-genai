@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-24
+
+### Fixed
+
+- A caller that hangs up right after the last event of its answer (`data: [DONE]`,
+  `message_stop`, `response.completed`) counts as completed at an inference gateway. It
+  was recorded as `client_disconnected` although it had the whole answer, and its
+  conversation did not count as a continuation.
+- One missed check no longer closes an engine that works. Any failed check that was not a
+  timeout, such as a single 503, closed it at once and failed the requests it was
+  answering. Now two misses in a row are needed, and the gateway repeats a missed check by
+  itself. A refused connection, and an engine that never passed a check, still close at
+  once, and `/health` then answers 503 if no other engine is left. Such a member is no
+  longer reported as `ready`, so a rollout does not accept it. A good check of any kind
+  clears the earlier misses.
+- The hold of questions for a member in maintenance (quiesced) is now limited; it had no
+  end. If another member can take them, queued and held questions go there five seconds
+  after the start of the maintenance, or at once when the engine is away. If none can,
+  they wait up to 170 seconds from the start of the maintenance, which a planned change of
+  the engine fits into, and then get a 503 `upstream_maintenance` with `Retry-After`.
+- The 503 for a member that is reloading now carries the `Retry-After` header it was
+  meant to have.
+
 ## [0.4.5] - 2026-12-24
 
 ### Fixed

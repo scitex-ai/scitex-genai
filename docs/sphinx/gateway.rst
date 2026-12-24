@@ -206,23 +206,27 @@ gateway restart overlapped an active approximately 672,000-token Hub turn,
 and its retry arrived without the prior prefix cache benefit. The drain
 command turns that timing-dependent failure into a checked precondition.
 
-Zero-loss member cutover
-------------------------
+Member cutover
+--------------
 
 To replace one member without stopping work on the rest of the pool, call the
 authenticated ``POST /admin/members/{alias}/quiesce?timeout_s=1800``. The
-admission lock establishes one atomic cutoff. Work already admitted or queued
-for that member may finish; later sticky requests and requests that only that
-member can fit remain held on it. New unpinned work that another member can fit
-routes around it. A successful barrier ignores held post-cutoff work and waits
+admission lock establishes one atomic cutoff. Work already admitted on that
+member may finish. Requests queued for it, later sticky requests, and requests
+that only that member can fit wait for it, for a limited time. If another member
+can take them, they move there five seconds after the cutoff, or at once when the
+engine is known to be away. If none can, they wait up to 170 seconds from the
+cutoff, so that a planned engine change is survived; then the caller gets a 503
+of type ``upstream_maintenance`` with ``Retry-After``. New unpinned work that another
+member can fit routes around it. A successful barrier ignores held post-cutoff work and waits
 only for the member's pre-cutoff ``in_flight`` and ``queued`` counts to reach
 zero. A 409 timeout leaves both the member fence and all work intact.
 
 After starting the replacement engine, call the authenticated
 ``POST /admin/members/{alias}/resume``. Resume fails with 409 until a fresh
 health probe succeeds and metrics report an authoritative engine generation
-different from the pre-cutoff generation. Only then are held tickets promoted
-to the normal member queue. ``/health`` exposes member ``quiesced`` and
+different from the pre-cutoff generation. Only then are tickets that are still
+held promoted to the normal member queue. ``/health`` exposes member ``quiesced`` and
 ``held`` state while ``/admin/status`` also reports held request/token totals
 and cumulative member-quiesce counters. A disconnected caller removes its held
 ticket immediately. The pool-wide drain endpoints retain their existing
@@ -234,7 +238,8 @@ Continuation handoff (opt in)
 ``inference_continuation_qos_enabled`` defaults to false. When enabled, only
 the canonical ``X-SciTeX-Session-ID`` header participates (legacy session
 headers remain routing-only). A session is a ``continuation`` only after the
-entire body of a 2xx upstream response reaches clean EOF;
+entire body of a 2xx upstream response reaches clean EOF, or its last event was
+sent to a caller that then hung up;
 body-derived affinity keys remain unclassified. This is conversation-history
 QoS, not a claim that an engine prefix is currently resident.
 
@@ -318,7 +323,9 @@ With the token guard enabled, ``/health`` adds
 ``token_capacity`` fields.  Each ``[relay] ... ->`` journal line also records
 the request estimate and the admitted token total; payloads remain absent.
 Stream completion lines distinguish ``outcome=complete``,
-``outcome=client_disconnected``, and ``outcome=stream_error``.
+``outcome=client_disconnected``, and ``outcome=stream_error``. A caller that hangs
+up after the last event of its answer (``data: [DONE]``, ``message_stop``,
+``response.completed``) counts as complete.
 
 Request-level cache observations
 --------------------------------

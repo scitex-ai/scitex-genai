@@ -12,6 +12,7 @@ import json
 import socket
 import threading
 import time
+import urllib.request
 from contextlib import contextmanager
 
 import pytest
@@ -19,7 +20,11 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("uvicorn")
 
-from scitex_genai.gateway._inference import InferenceBackend, InferenceUpstreamPool
+from scitex_genai.gateway._inference import (
+    InferenceBackend,
+    InferenceUpstreamPool,
+    ResponseTokenReport,
+)
 from scitex_genai.gateway._server import _build_uvicorn_server, create_app
 
 BODY = json.dumps(
@@ -173,3 +178,54 @@ def test_no_place_is_kept_when_the_engine_is_silent_while_the_caller_leaves():
         taken = _settled(pool, limit=2.0)
     # Assert
     assert taken == 0
+
+
+def _endings(port, limit=5.0):
+    """How the gateway counted the requests, once it has counted one."""
+    end = time.monotonic() + limit
+    while True:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=limit) as answer:
+            ended = json.load(answer)["request_lifecycle"]["terminal_total"]
+        if ended or time.monotonic() > end:
+            return ended
+        time.sleep(0.05)
+
+
+def test_a_caller_that_hangs_up_at_done_counts_as_completed():
+    # Arrange
+    with _gateway(pieces=5) as (port, _, _):
+        _ask(port, b"[DONE]")
+        # Act
+        ended = _endings(port)
+    # Assert
+    assert ended == {"completed": 1}
+
+
+def test_a_caller_that_stops_in_the_middle_counts_as_disconnected():
+    # Arrange
+    with _gateway(pieces=400) as (port, _, _):
+        _ask(port, b'"n":3')
+        # Act
+        ended = _endings(port)
+    # Assert
+    assert ended == {"disconnected": 1}
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        b"data: [DONE]\n\n",
+        b'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        b'event: response.completed\ndata: {"type":"response.completed","response":{}}\n\n',
+    ],
+    ids=["chat", "messages", "responses"],
+)
+def test_the_last_event_of_each_protocol_ends_the_answer(last):
+    # Arrange
+    report = ResponseTokenReport()
+    report.feed(b'data: {"type":"other"}\n\n')
+    before = report.ended
+    # Act
+    report.feed(last)
+    # Assert
+    assert (before, report.ended) == (False, True)

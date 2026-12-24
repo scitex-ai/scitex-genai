@@ -759,9 +759,15 @@ def create_app(
                     client_disconnected=request.is_disconnected,
                 )
             except UpstreamError as exc:
+                retry_after_s = getattr(exc, "retry_after_s", None)
                 return JSONResponse(
                     _error_for(path, str(exc), exc.error_type, exc.status_code),
                     exc.status_code,
+                    headers=(
+                        None
+                        if retry_after_s is None
+                        else {"retry-after": str(math.ceil(retry_after_s))}
+                    ),
                 )
             return RelayedResponse(
                 relayed.body,
