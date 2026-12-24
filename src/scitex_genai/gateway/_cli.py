@@ -17,6 +17,7 @@ under supervision, reloads the user manager and enables it (see ``_unit``)::
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -41,6 +42,7 @@ from ._inference import (
     announce,
     telemetry_enabled,
 )
+from ._log_summary import HTTP_LOGGERS, RequestLogSummary, flush_at_shutdown
 from ._opencode import OpenCodeBackend
 from ._rollout import (
     DEFAULT_HEALTH_TIMEOUT_S,
@@ -208,6 +210,16 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--log-level", default="info")
+    parser.add_argument(
+        "--request-log",
+        choices=("every", "summary"),
+        default="every",
+        help=(
+            "every: some lines for each request; summary: one line a minute with "
+            "counts, while faults, reroutes and pool changes are still written at "
+            "once (default: every)"
+        ),
+    )
     parser.add_argument(
         "--create-key",
         action="store_true",
@@ -512,6 +524,12 @@ def main(
         opencode_serve_url=args.opencode_serve_url,
         opencode_serve_timeout_s=args.opencode_serve_timeout_s,
     )
+    summary = None
+    if args.request_log == "summary":
+        summary = RequestLogSummary(log.info)
+        for name in HTTP_LOGGERS:
+            logging.getLogger(name).addFilter(summary)
+    journal = summary.journal if summary is not None else log.info
     if settings.opencode_serve_url:
         backend = OpenCodeBackend(
             serve_url=settings.opencode_serve_url,
@@ -538,7 +556,7 @@ def main(
         backend = ExternalProviderBackend(
             pool,
             timeout_s=settings.inference_timeout_s,
-            journal=lambda line: log.info(line),
+            journal=journal,
             policy=ExternalProviderPolicy(
                 provider=external.provider,
                 upstream_api_key=upstream_key,
@@ -584,7 +602,7 @@ def main(
             pool,
             timeout_s=settings.inference_timeout_s,
             telemetry_sink=_telemetry_sink(),
-            journal=lambda line: log.info(line),
+            journal=journal,
             continuation_qos_enabled=(settings.inference_continuation_qos_enabled),
             continuation_qos_max_retries=(
                 settings.inference_continuation_qos_max_retries
@@ -622,6 +640,8 @@ def main(
         admin_routes=settings.admin_routes,
     )
     app.state.scitex_backend = backend
+    if summary is not None:
+        flush_at_shutdown(app, summary)
     listen = (
         {"uds": str(args.uds)}
         if args.uds is not None
@@ -631,7 +651,12 @@ def main(
     if args.graceful_rollout_shutdown:
         server_kwargs["close_admission_on_shutdown"] = False
         server_kwargs["timeout_lame_duck"] = ROLLOUT_LAME_DUCK_S
-    (server_runner or run_uvicorn)(app, **server_kwargs)
+    try:
+        (server_runner or run_uvicorn)(app, **server_kwargs)
+    finally:
+        if summary is not None:
+            for name in HTTP_LOGGERS:
+                logging.getLogger(name).removeFilter(summary)
 
 
 if __name__ == "__main__":
