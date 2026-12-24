@@ -136,6 +136,10 @@ MAX_ROUTES = 512
 #: mid-task each time. Cooling the member lets the same request try the next
 #: one; a later request probes it again.
 UNREACHABLE_COOLDOWN_S = 30.0
+#: The same for a pool of one. There is no next member to try, so a long pause
+#: only refuses requests after the engine is back; this short one keeps a burst
+#: of requests from all trying the dead address.
+SOLE_UPSTREAM_COOLDOWN_S = 1.0
 #: How long a conversation stays pinned to a home upstream that just went out
 #: of rotation before it may be re-placed on another. Above the ~90 s a vLLM
 #: engine takes to reload after a crash (measured 2026-09-05, Qwen pair), so a
@@ -2543,6 +2547,23 @@ class InferenceBackend:
                     self._health_probe_task = None
         return observations
 
+    async def _ask_blocked_upstreams_again(self) -> None:
+        """Before a request is refused because every upstream is blocked: are they still away?
+
+        A failed connection blocks a member until a health probe sees it. Probes
+        came only from callers of ``/health``, so a gateway nobody polls stayed
+        closed for good after one failed connection. A member that is not blocked
+        takes the request without this; the probe is shared and briefly cached.
+        """
+        if not self.active_health_probe:
+            return
+        upstreams = self.pool.upstreams
+        if any(member.reachable is not False for member in upstreams):
+            return
+        if all(member.cooldown_until > time.time() for member in upstreams):
+            return
+        await self.probe_upstreams()
+
     async def _probe_upstreams_fresh(self) -> list[UpstreamReachability]:
         """Run one bounded probe generation and reconcile authoritative success."""
 
@@ -2753,6 +2774,7 @@ class InferenceBackend:
                 upstream_path=upstream_path,
             )
 
+        await self._ask_blocked_upstreams_again()
         explicit_session = request_session_key(headers)
         qos_session = continuation_qos_session_key(headers)
         body, session = self.prepare(
@@ -3370,12 +3392,12 @@ class InferenceBackend:
                             "failure; capacity remains reserved because abort "
                             "could not be confirmed"
                         ) from exc
-                    await self.pool.cool_down(upstream, UNREACHABLE_COOLDOWN_S)
+                    await self.pool.cool_down(upstream, self._unreachable_cooldown_s)
                     self._note(
                         f"[relay] conv={routing_session[:8] or '-'} <- {upstream.alias} "
                         f"no response ({exc.__class__.__name__}) after "
                         f"{time.monotonic() - started:.1f}s; out of rotation for "
-                        f"{UNREACHABLE_COOLDOWN_S:.0f}s"
+                        f"{self._unreachable_cooldown_s:.0f}s"
                     )
                     failures.append(
                         f"{upstream.alias} ({exc.__class__.__name__}: {exc})"
@@ -3705,6 +3727,11 @@ class InferenceBackend:
         self._cleanup_reapers.add(task)
         task.add_done_callback(self._cleanup_reapers.discard)
 
+    @property
+    def _unreachable_cooldown_s(self) -> float:
+        alone = len(self.pool.upstreams) == 1
+        return SOLE_UPSTREAM_COOLDOWN_S if alone else UNREACHABLE_COOLDOWN_S
+
     def _refusal(self, failures: list[str]) -> str:
         urls = ", ".join(upstream.alias for upstream in self.pool.upstreams)
         return (
@@ -3712,7 +3739,7 @@ class InferenceBackend:
             + "; ".join(failures)
             + f". Configured inference upstreams ({len(self.pool.upstreams)}): {urls}."
             + " An upstream that produced no response is out of rotation for"
-            f" {UNREACHABLE_COOLDOWN_S:.0f} s."
+            f" {self._unreachable_cooldown_s:.0f} s."
         )
 
     async def _drain(

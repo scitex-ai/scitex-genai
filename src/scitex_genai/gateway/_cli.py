@@ -610,7 +610,12 @@ def main(
         incarnation=args.gateway_incarnation,
         frontend_generation=args.frontend_generation,
     )
-    app = create_app(backend, api_key=key.value, identity=identity)
+    app = create_app(
+        backend,
+        api_key=key.value,
+        identity=identity,
+        admin_routes=settings.admin_routes,
+    )
     app.state.scitex_backend = backend
     listen = (
         {"uds": str(args.uds)}

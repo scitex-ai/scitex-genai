@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `gateway.admin_routes: false` leaves `/admin/*` out of an inference gateway. One key
+  opens the model and these routes, so a service that only asks questions could also
+  drain the gateway. The default stays `true`.
+
+### Fixed
+
+- An inference gateway comes back by itself after a failed connection. When no engine
+  had answered, it refused every request until somebody called `/health`, however long
+  the engines had been back. It now asks them again before it refuses, after a pause of
+  30 seconds, or of one second if there is only one engine.
+- A key with a non-ASCII character is refused with 401. It gave 500.
+- `/openapi.json`, the list of all routes, is no longer served without a key.
+
 ### Changed
 
 - The tests no longer write a start file into site-packages. Child processes are

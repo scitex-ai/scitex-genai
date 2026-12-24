@@ -386,3 +386,11 @@ Rollback is deterministic: drain, restore the last known-good structured file
 containing only the TP=2 member, restart the gateway, and verify that health has
 one configured member. Never roll back to the retired bare-URL/global-capacity
 schema. Preserve the prior file beside the deployment as the rollback artifact.
+
+A gateway whose key another service holds
+-----------------------------------------
+
+One key opens the model and ``/admin/*``. A service that only asks questions
+does not need the second. ``gateway.admin_routes: false`` leaves these routes
+out; they then answer 404 to everybody, and ``restart-unit``, which drains
+through them, does not work for this gateway.
