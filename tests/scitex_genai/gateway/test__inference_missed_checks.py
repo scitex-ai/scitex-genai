@@ -181,6 +181,20 @@ async def test_a_refused_connection_closes_the_engine_at_once():
 
 
 @pytest.mark.asyncio
+async def test_a_member_whose_connection_is_refused_is_not_ready():
+    # Arrange: a rollout accepts a gateway only when every member is ready
+    with _engine() as engine:
+        async with _gateway(engine) as (client, _):
+            await _health(client)
+            engine.shutdown()
+            engine.server_close()
+            # Act
+            after = await client.get("/health")
+    # Assert
+    assert [member["ready"] for member in after.json()["members"]] == [False]
+
+
+@pytest.mark.asyncio
 async def test_an_engine_that_never_answered_is_closed_at_its_first_miss():
     # Arrange: a new gateway with a wrong engine key must not call itself ready
     with _engine(check_status=401) as engine:

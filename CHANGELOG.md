@@ -19,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeout, such as a single 503, closed it at once and failed the requests it was
   answering. Now two misses in a row are needed, and the gateway repeats a missed check by
   itself. A refused connection, and an engine that never passed a check, still close at
-  once, and `/health` then answers 503 if no other engine is left. A good check of any
-  kind clears the earlier misses.
+  once, and `/health` then answers 503 if no other engine is left. Such a member is no
+  longer reported as `ready`, so a rollout does not accept it. A good check of any kind
+  clears the earlier misses.
 - The hold of questions for a member in maintenance (quiesced) is now limited; it had no
   end. If another member can take them, queued and held questions go there five seconds
   after the start of the maintenance, or at once when the engine is away. If none can,

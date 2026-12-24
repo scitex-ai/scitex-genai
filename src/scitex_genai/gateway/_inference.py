@@ -2831,7 +2831,11 @@ class InferenceBackend:
                 or (not late and (enough or upstream.reachable is None))
             )
             observations.append(
-                replace(observed, ready=not enough, consecutive_failures=failures)
+                replace(
+                    observed,
+                    ready=not (enough or closes),
+                    consecutive_failures=failures,
+                )
             )
             if observed.reachable or closes:
                 settled.append(((upstream, generation), observed))
