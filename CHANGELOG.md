@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-24
+
 ### Fixed
 
 - A caller that hangs up right after the last event of its answer (`data: [DONE]`,
