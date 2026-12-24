@@ -22,6 +22,7 @@ members deliberately have one schema: the structured list below::
           token_capacity: 1600000
           api_key_file: ~/.scitex/genai/qwen-tp2.key  # optional: this engine asks for a key
       inference_timeout_s: 1800
+      admin_routes: true  # false: no /admin/*, for a gateway whose key another service holds
 
 A missing file is not an error: the package must run for someone who has no
 config yet, on the defaults the command line always had (127.0.0.1:8765, the
@@ -63,6 +64,7 @@ KEY_CONTINUATION_QOS = "gateway.inference_continuation_qos_enabled"
 KEY_CONTINUATION_RETRIES = "gateway.inference_continuation_qos_max_retries"
 KEY_CONTINUATION_MIN_TOKENS = "gateway.inference_continuation_qos_min_preempt_tokens"
 KEY_CACHE_REPORT = "gateway.inference_cache_report_enabled"
+KEY_ADMIN_ROUTES = "gateway.admin_routes"
 KEY_EXTERNAL_PROVIDER = "gateway.external_provider"
 KEY_OPENCODE_SERVE_URL = "gateway.opencode_serve_url"
 KEY_OPENCODE_SERVE_TIMEOUT_S = "gateway.opencode_serve_timeout_s"
@@ -297,6 +299,7 @@ class GatewaySettings:
         DEFAULT_CONTINUATION_QOS_MIN_PREEMPT_TOKENS
     )
     inference_cache_report_enabled: bool = False
+    admin_routes: bool = True
     cache_admission: CacheAdmissionSettings = CacheAdmissionSettings()
     external_provider: ExternalGatewaySettings | None = None
     opencode_serve_url: str = ""
@@ -377,6 +380,9 @@ class GatewaySettings:
                 "inference_cache_report_enabled",
                 self.inference_cache_report_enabled,
             ),
+        )
+        object.__setattr__(
+            self, "admin_routes", check_bool("admin_routes", self.admin_routes)
         )
         if self.cache_admission.active and not self.inference_cache_report_enabled:
             raise ValueError(
@@ -488,6 +494,7 @@ def load_settings(
             direct_val=inference_cache_report_enabled,
             default=False,
         ),
+        admin_routes=config.resolve(KEY_ADMIN_ROUTES, default=True),
         cache_admission=CacheAdmissionSettings.model_validate(cache_admission_mapping),
         external_provider=ExternalGatewaySettings.from_mapping(external_mapping),
         opencode_serve_url=_resolve_serve_url(

@@ -203,6 +203,7 @@ def create_app(
     *,
     api_key: str | None = None,
     identity: GatewayIdentity | None = None,
+    admin_routes: bool = True,
 ) -> Any:
     """Create the FastAPI app without importing server dependencies at import time.
 
@@ -222,9 +223,13 @@ def create_app(
     serve`` harness (the app identity Zen free SKUs demand) and answering in
     the OpenAI envelope. Authentication, ``/health`` and
     ``/v1/messages/count_tokens`` are the same for all three.
+
+    ``admin_routes=False`` leaves ``/admin/*`` out. One key opens the model and
+    these routes, so whoever holds it can also drain the gateway. A gateway whose
+    key is given to another service does not need them.
     """
     try:
-        from fastapi import FastAPI, Request
+        from fastapi import APIRouter, FastAPI, Request
         from fastapi.responses import JSONResponse, StreamingResponse
     except ImportError as exc:
         raise RuntimeError("Gateway server requires scitex-genai[gateway]") from exc
@@ -265,13 +270,15 @@ def create_app(
         title="SciTeX GenAI Gateway",
         docs_url=None,
         redoc_url=None,
+        openapi_url=None,  # a list of all routes, open without the key
         # An inference pool has no quota to poll; only Codex accounts do.
         lifespan=inference_lifespan if relaying else lifespan,
     )
     app.state.scitex_backend = backend
 
     def authorized(request: Request) -> bool:
-        return hmac.compare_digest(_request_token(request), expected_key)
+        # As bytes: a str with a non-ASCII character is a TypeError, not a refusal.
+        return hmac.compare_digest(_request_token(request).encode(), expected_key.encode())
 
     @app.get("/health")
     async def health() -> Any:
@@ -538,8 +545,9 @@ def create_app(
         return app
 
     if relaying:
+        admin = APIRouter()
 
-        @app.get("/admin/status")
+        @admin.get("/admin/status")
         async def operator_status(request: Request) -> Any:
             """Authenticated, payload-free gateway admission/relay metrics."""
             if not authorized(request):
@@ -551,7 +559,7 @@ def create_app(
             status["gateway"] = process_identity.as_dict()
             return status
 
-        @app.post("/admin/drain")
+        @admin.post("/admin/drain")
         async def begin_drain(
             request: Request, timeout_s: float = DEFAULT_DRAIN_TIMEOUT_S
         ) -> Any:
@@ -581,7 +589,7 @@ def create_app(
                 )
             return state.as_dict()
 
-        @app.post("/admin/resume")
+        @admin.post("/admin/resume")
         async def cancel_drain(request: Request) -> Any:
             if not authorized(request):
                 return JSONResponse(
@@ -591,7 +599,7 @@ def create_app(
             await backend.pool.resume()
             return (await backend.pool.drain_state()).as_dict()
 
-        @app.post("/admin/members/{alias}/quiesce")
+        @admin.post("/admin/members/{alias}/quiesce")
         async def quiesce_member(
             alias: str, request: Request, timeout_s: float = DEFAULT_DRAIN_TIMEOUT_S
         ) -> Any:
@@ -630,7 +638,7 @@ def create_app(
                 )
             return state.as_dict()
 
-        @app.post("/admin/members/{alias}/resume")
+        @admin.post("/admin/members/{alias}/resume")
         async def resume_member(alias: str, request: Request) -> Any:
             if not authorized(request):
                 return JSONResponse(
@@ -654,6 +662,9 @@ def create_app(
                     409,
                 )
             return state.as_dict()
+
+        if admin_routes:
+            app.include_router(admin)
 
         async def relay(request: Request) -> Any:
             path = request.url.path
