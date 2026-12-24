@@ -2632,7 +2632,7 @@ class InferenceBackend:
             pause = min(pause * 2, MAX_RETURN_PAUSE_S)
 
     def _check_absence(self, member: InferenceUpstream) -> None:
-        """Give a working member the longer time before it is taken out."""
+        """Give a late member the longer time before it is taken out."""
         running = self._absence_checks.get(member.alias)
         if running is None or running.done():
             self._absence_checks[member.alias] = asyncio.create_task(
@@ -2647,7 +2647,9 @@ class InferenceBackend:
             if entry[0] is member
         ]
         observed = await self._probe(member, RETURN_PROBE_TIMEOUT_S)
-        if observed.reachable or member.reachable is False:
+        # A check from before a failure says nothing about the engine that came back.
+        outdated = snapshot[0][1] != member.cooldown_generation
+        if observed.reachable or member.reachable is False or outdated:
             return
         await self.pool.reconcile_reachability(snapshot, [observed])
         self._watch_for_return(member)
@@ -2697,7 +2699,9 @@ class InferenceBackend:
             snapshot, raw_observations, strict=True
         ):
             late = not observed.reachable and observed.reason == "timeout"
-            if late and upstream.in_flight and upstream.reachable is not False:
+            # Also when it looks idle: a request that still waits for the engine's
+            # load, up to a second at a slow engine, is not counted as running.
+            if late and upstream.reachable is not False:
                 self._check_absence(upstream)
             else:
                 settled.append(((upstream, generation), observed))

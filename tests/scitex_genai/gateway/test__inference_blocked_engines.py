@@ -220,6 +220,44 @@ async def test_health_does_not_cut_off_a_busy_engine():
 
 
 @pytest.mark.asyncio
+async def test_question_sent_during_the_health_test_of_a_slow_engine_is_answered():
+    # Arrange
+    with _engine(models_take_s=1.5) as (port, _):
+        async with _serving(_backend(port)) as client:
+            health = asyncio.create_task(client.get("/health"))
+            await asyncio.sleep(0.5)
+            # Act
+            status = await _ask(client)
+            await health
+    # Assert
+    assert status == 200
+
+
+@pytest.mark.asyncio
+async def test_old_check_does_not_take_out_an_engine_that_came_back():
+    # Arrange
+    late = asyncio.Event()
+
+    async def probe(_url, _timeout_s, **_extra):
+        from scitex_genai.gateway._health import timed_out_reachability
+
+        await late.wait()
+        return timed_out_reachability(time.monotonic(), monotonic=time.monotonic)
+
+    backend = _backend(await _free_port())
+    backend._health_probe = probe
+    member = backend.pool.upstreams[0]
+    check = asyncio.create_task(backend._take_out_if_absent(member))
+    await asyncio.sleep(0.05)
+    await backend.pool.cool_down(member, 0.0)  # it fails and comes back meanwhile
+    # Act
+    late.set()
+    await check
+    # Assert
+    assert member.reachable is not False
+
+
+@pytest.mark.asyncio
 async def test_health_takes_out_an_engine_that_hangs():
     # Arrange
     with _engine(models_take_s=9.0, answer_takes_s=9.0) as (port, _):

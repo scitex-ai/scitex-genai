@@ -23,8 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not even `/health` opened again, tries the next request after the pause.
 - A key with a non-ASCII character is refused with 401. It gave 500.
 - A call of `/health` no longer cuts off the requests an engine is answering because the
-  engine took more than one second for the test. A working engine gets five seconds
-  before it counts as away. A refused connection still takes it out at once.
+  engine took more than one second for the test. An engine that is late gets five
+  seconds before it counts as away. A refused connection still takes it out at once.
 - `/openapi.json`, the list of all routes, is no longer served without a key.
 - Unknown names under `gateway` in the settings file are named in a warning, and
   `restart-unit` says why it cannot drain when the admin routes are left out.
