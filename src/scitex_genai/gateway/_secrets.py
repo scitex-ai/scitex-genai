@@ -5,7 +5,7 @@ WHY THIS EXISTS. The key had no home but a login shell. ``_unit`` renders
 so -- because the value lived in the user's profile as an ``export NAME=value``
 line that systemd's ``EnvironmentFile=`` cannot read. That worked for the one
 process which got a login shell, and for nothing else. Measured 2026-09-05/07 on
-scitex-compute-04: the gateway was healthy for 33 hours (``/health`` 200,
+one server: the gateway was healthy for 33 hours (``/health`` 200,
 no restarts) and served ZERO completions, answering 444 consecutive 401s,
 because every client was launched WITHOUT a login shell, resolved the variable
 to the empty string, and presented an empty bearer token.

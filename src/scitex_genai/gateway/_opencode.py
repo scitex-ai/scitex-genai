@@ -8,7 +8,7 @@ over a control-plane session API (``POST /session`` + ``POST
 ``chat.completions``-shaped events so :func:`gateway._server.create_app`
 can serve Hermes' ``custom`` provider with config only.
 
-Verified 2026-09-21 on scitex-compute-04: ``SERVE_API_OK`` round-trip
+Verified 2026-09-21: ``SERVE_API_OK`` round-trip
 ~3 s, cost 0, through ``opencode serve :4096`` (systemd opencode-serve).
 """
 
