@@ -2,7 +2,7 @@
 
 ## Observed state
 
-At 18:41 UTC on `scitex-compute-04`, the gateway reported one admitted request
+At 18:41 UTC the gateway reported one admitted request
 (99,692 input tokens) and one queued request (99,976 input tokens). SGLang
 simultaneously reported zero running requests, zero queued requests, and zero
 token usage. The admitted request began at 18:23:24, but no matching completion

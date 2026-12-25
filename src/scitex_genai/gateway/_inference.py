@@ -8,7 +8,7 @@ so there is no protocol translation here: the one transformation is the
 system hoist below, and everything else — path, query string, headers, body,
 upstream status and body — is forwarded and returned verbatim.
 
-WHY THE HOIST EXISTS (measured 2026-08-15, scitex-compute-04, by scitex-hub)
+WHY THE HOIST EXISTS (measured 2026-08-15 behind scitex-hub)
 ----------------------------------------------------------------------------
 Claude Code >= v2.1.x sends its Agent-tool listing ("Available agent types for
 the Agent tool: ...") as an EXTRA message with ``role: "system"`` inside

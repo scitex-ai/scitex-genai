@@ -6,11 +6,11 @@ Entries live under ``endpoints:`` in ``config.yaml``, beside the ``serve:`` and
     # ~/.scitex/genai/config.yaml        (user scope)
     # <project>/.scitex/genai/config.yaml (project scope, wins per name)
     endpoints:
-      tsubame:
-        label: Qwen · TSUBAME
-        base_url: http://172.20.0.1:18780/v1
+      cluster:
+        label: Qwen · cluster
+        base_url: http://127.0.0.1:8000/v1
         model: qwen4-35b-a3b-fp8
-        api_key_file: /run/secrets/tsubame/tsubame-serve.key
+        api_key_file: /run/secrets/cluster/serve.key
         context_tokens: 262144
 
 Precedence, highest first: arguments given in Python (``get(name, model=...)``)

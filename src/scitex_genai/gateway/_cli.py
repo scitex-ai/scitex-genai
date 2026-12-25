@@ -391,7 +391,7 @@ def _persist_key(*, replacing_a_unit: bool, create_key: bool = False) -> None:
     # unit written moments from now runs without one, so unless the value is
     # put in the file HERE, the next start finds nothing and mints a
     # replacement -- rotating the key every client holds. Measured on
-    # scitex-compute-04 2026-09-07: install-unit printed "key environment
+    # a server 2026-09-07: install-unit printed "key environment
     # (kept; nothing written)" and wrote the shell-free unit anyway, leaving
     # exactly that gap open until the key was written by hand.
     # The same holds for a key read from $HOME/.env: persist it in the file the

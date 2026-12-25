@@ -240,13 +240,13 @@ L2/L3 1M-context matrix must wait for the 256-GB canary.
 
 ## Controlled TP=1 capacity run, 2026-09-14
 
-The previously split job `30409720` exposed one otherwise idle H100 on
-`spartan-gpgpu013`. A dedicated overlap step launched the pinned TP=1 canary
+The previously split job `30409720` exposed one otherwise idle H100.
+A dedicated overlap step launched the pinned TP=1 canary
 there. It did not send synthetic load to the production engine. The committed
 fixture, profile, and matrix are in
 [PR 82](https://github.com/scitex-ai/scitex-genai/pull/82); the raw result root
 is
-`/data/scratch/projects/punim0264/ywatanabe/canary-results/tp1-context-20260914T030500Z/`.
+`<scratch>/canary-results/tp1-context-20260914T030500Z/`.
 
 The canary kept the production model, FP8 weights, FP8 E4M3 KV, LPM,
 8,192-token prefill chunks, 32,768 maximum prefill tokens, EAGLE 3/1/4, and

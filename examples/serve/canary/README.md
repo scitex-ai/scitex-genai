@@ -103,8 +103,8 @@ set. Results must include engine metrics sampled before, during, and after
 each row; client latency alone is
 not evidence of the capacity knee.
 
-Spartan compute nodes currently cannot resolve the fleet overlay name
-`scitex-primary`. `run-tp1-context-canary-in-step.sh` is an experiment-only,
+Compute nodes may be unable to resolve the name of the store's host.
+`run-tp1-context-canary-in-step.sh` is an experiment-only,
 fail-closed fixture for that topology gap. It opens an authenticated SSH local
 forward to the canonical Postgres 55432 endpoint, sets the one official
 `SCITEX_STORE_DSN` override, and closes the tunnel when the engine exits. It
