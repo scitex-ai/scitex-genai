@@ -9,18 +9,22 @@ __FILE__ = "./src/scitex/ai/_gen_ai/_BaseGenAI.py"
 __DIR__ = os.path.dirname(__FILE__)
 # ----------------------------------------
 
-import base64
 import sys
 from abc import ABC, abstractmethod
-from typing import Any, Dict, Generator, List, Optional, Union
+from typing import Any, Callable, Dict, Generator, List, Optional, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
 from scitex_io import load
+import scitex_logging as slogging
 
 from ._calc_cost import calc_cost
+from ._completion import Completion, Usage
 from ._format_output_func import format_output_func
+from ._images import encode_image
 from ._PARAMS import MODELS
+
+log = slogging.getLogger(__name__)
 
 
 class BaseGenAI(ABC):
@@ -37,8 +41,14 @@ class BaseGenAI(ABC):
         chat_history: Optional[List[Dict[str, str]]] = None,
         max_tokens: int = 4_096,
         base_url: Optional[str] = None,
+        api_key_source: Optional[Callable[[], str]] = None,
     ) -> None:
         self.provider = provider
+        # When set, the key is read again before every request (a key file
+        # rewritten in place, e.g. a named endpoint's ``api_key_file``).
+        self._api_key_source = api_key_source
+        #: Tokens the most recent request used.
+        self.last_usage = Usage()
         self.system_setting = system_setting
         self.model = model
         self.api_key = api_key
@@ -59,7 +69,7 @@ class BaseGenAI(ABC):
             self.verify_model()
             self.client = self._init_client()
         except Exception as error:
-            print(error)
+            log.error(error)
             self._error_messages.append(f"\nError:\n{str(error)}")
 
     @classmethod
@@ -79,7 +89,7 @@ class BaseGenAI(ABC):
             providers = MODELS.provider.tolist()
 
         for provider, model in zip(providers, models):
-            print(f"- {provider} - {model}")
+            log.info(f"- {provider} - {model}")
 
         return models
 
@@ -112,7 +122,7 @@ class BaseGenAI(ABC):
         # ----------------------------------------
         # Handles Prompt and Prompt File
         if (not prompt) and (not prompt_file):
-            print("Please input prompt\n")
+            log.warning("Please input prompt\n")
             return
 
         if prompt_file:
@@ -131,7 +141,7 @@ class BaseGenAI(ABC):
         #     )
 
         if prompt.strip() == "":
-            print("Please input prompt\n")
+            log.warning("Please input prompt\n")
             return
         # ----------------------------------------
 
@@ -171,10 +181,64 @@ class BaseGenAI(ABC):
         return result
 
     def _call_static(self, format_output: bool = True) -> str:
-        out_text = self._api_call_static()
+        out_text = self._api_call_static_with_usage()
         out_text = format_output_func(out_text) if format_output else out_text
         self.update_history("assistant", out_text)
         return out_text
+
+    def _api_call_static_with_usage(self) -> str:
+        before = (self.input_tokens, self.output_tokens)
+        out_text = self._api_call_static()
+        self.last_usage = Usage(
+            input_tokens=self.input_tokens - before[0],
+            output_tokens=self.output_tokens - before[1],
+        )
+        return out_text
+
+    def complete(
+        self, prompt: str, *, images: Optional[List[Any]] = None
+    ) -> Completion:
+        """Send one prompt (optionally with images) and wait for the whole answer.
+
+        Unlike calling the instance, this never streams and never returns an
+        error as text: a failed request raises, and leaves the history as it
+        was before the call.
+
+        Parameters
+        ----------
+        prompt : str
+            The user's text.
+        images : list, optional
+            Images sent with the prompt: bytes, paths, data URLs, base64, or
+            ``{"data": ..., "mime_type": "image/png"}``. PNG/JPEG/WebP/GIF are
+            sent unchanged with their real MIME type.
+
+        Returns
+        -------
+        Completion
+            ``.text``, ``.usage`` (``input_tokens``, ``output_tokens``,
+            ``total_tokens``) and ``.model``.
+        """
+        if not prompt or not str(prompt).strip():
+            raise ValueError("prompt is empty")
+        if self._error_messages:
+            errors, self._error_messages = self._error_messages, []
+            raise RuntimeError("".join(errors).strip())
+        saved_history = list(self.history)
+        try:
+            self.update_history("user", prompt, images=images)
+            out_text = self._api_call_static_with_usage()
+        except Exception:
+            self.history = saved_history
+            raise
+        self.update_history("assistant", out_text)
+        return Completion(text=out_text, usage=self.last_usage, model=self.model)
+
+    def _current_api_key(self) -> str:
+        """The key for the next request: re-read from its source when there is one."""
+        if self._api_key_source is not None:
+            self.api_key = self._api_key_source() or ""
+        return self.api_key
 
     def _call_stream(self, format_output: Optional[bool] = None) -> Generator:
         return self._api_call_stream()
@@ -234,51 +298,20 @@ class BaseGenAI(ABC):
         return history
 
     @staticmethod
-    def _ensure_base64_encoding(image, max_size=512):
-        import io
+    def _ensure_base64_encoding(image):
+        """Base64 of one image input, unchanged when PNG/JPEG/WebP/GIF."""
+        return encode_image(image)[0]
 
-        from PIL import Image
-
-        def resize_image(img):
-            # Calculate new dimensions while maintaining aspect ratio
-            ratio = max_size / max(img.size)
-            if ratio < 1:
-                new_size = tuple(int(dim * ratio) for dim in img.size)
-                img = img.resize(new_size, Image.Resampling.LANCZOS)
-            return img
-
-        if isinstance(image, str):
-            try:
-                # Try to open and resize as file path
-                img = Image.open(image)
-                img = resize_image(img)
-                buffer = io.BytesIO()
-                img.save(buffer, format="JPEG")
-                return base64.b64encode(buffer.getvalue()).decode("utf-8")
-            except:
-                # If fails, assume it's already base64 string
-                return image
-        elif isinstance(image, bytes):
-            # Convert bytes to image, resize, then back to base64
-            img = Image.open(io.BytesIO(image))
-            img = resize_image(img)
-            buffer = io.BytesIO()
-            img.save(buffer, format="JPEG")
-            return base64.b64encode(buffer.getvalue()).decode("utf-8")
-        else:
-            raise ValueError("Unsupported image format")
+    @staticmethod
+    def _image_part(image) -> Dict[str, str]:
+        data, mime_type = encode_image(image)
+        return {"type": "_image", "_image": data, "_mime": mime_type}
 
     def update_history(self, role: str, content: str, images=None) -> None:
         if images is not None:
             content = [
                 {"type": "text", "text": content},
-                *[
-                    {
-                        "type": "_image",
-                        "_image": self._ensure_base64_encoding(image),
-                    }
-                    for image in images
-                ],
+                *[self._image_part(image) for image in images],
             ]
 
         self.history.append({"role": role, "content": content})

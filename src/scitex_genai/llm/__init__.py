@@ -15,6 +15,7 @@ __DIR__ = os.path.dirname(__FILE__)
 from ._Anthropic import Anthropic
 from ._BaseGenAI import BaseGenAI
 from ._calc_cost import calc_cost
+from ._completion import Completion, Usage
 from ._DeepSeek import DeepSeek
 from ._format_output_func import format_output_func
 from ._genai_factory import genai_factory as GenAI
