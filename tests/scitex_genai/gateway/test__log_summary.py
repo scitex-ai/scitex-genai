@@ -57,7 +57,7 @@ def test_requests_that_went_well_become_one_line(told):
     assert (len(timers), lines) == (
         1,
         [
-            "[summary] sent=2 complete=2 not_complete=0 http_errors=0 control=0 slowest_s=7.5 interval_s=60"
+            "[summary] sent=2 complete=2 not_complete=0 http_errors=0 probe_errors=0 control=0 slowest_s=7.5 interval_s=60"
         ],
     )
 
@@ -142,6 +142,23 @@ def test_repeated_refusals_are_in_the_count(told):
     summary.flush()
     # Assert
     assert "http_errors=3" in lines[0]
+
+
+def test_a_missing_metrics_page_is_not_counted_as_a_failed_request(told, caplog):
+    # Arrange
+    summary, lines, _ = told
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(404))
+    )
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        for path in ("metrics", "metrics", "v1/models"):
+            client.get(f"http://engine.example/{path}")
+    for record in caplog.records:
+        summary.filter(record)
+    # Act
+    summary.flush()
+    # Assert
+    assert "http_errors=1 probe_errors=2 " in lines[0]
 
 
 def test_a_record_of_another_form_is_kept(told):

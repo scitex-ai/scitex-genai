@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `--request-log summary`: refusals of the gateway's own look at an engine's `/metrics` are
+  counted as `probe_errors`, no longer as `http_errors`. With an engine that has no such page
+  every answered request looked like a failed one (#151).
+
 ## [0.4.7] - 2026-12-25
 
 ### Added
