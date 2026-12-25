@@ -17,6 +17,8 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
+from ._sglang_metrics import SGLANG_METRICS_PATH
+
 INTERVAL_S = 60.0
 #: Loggers that write one line per HTTP request, with the status at the end.
 HTTP_LOGGERS = ("uvicorn.access", "httpx")
@@ -81,7 +83,7 @@ class RequestLogSummary:
         if status < 400:
             self._count()
             return False
-        self._count("http_errors")
+        self._count("probe_errors" if _is_own_probe(record) else "http_errors")
         kind = (record.name, _without_client(record))
         with self._lock:
             if kind in self._told:
@@ -100,7 +102,8 @@ class RequestLogSummary:
             self._write(
                 f"[summary] sent={counts['sent']} complete={counts['complete']} "
                 f"not_complete={counts['not_complete']} "
-                f"http_errors={counts['http_errors']} control={counts['control']} "
+                f"http_errors={counts['http_errors']} "
+                f"probe_errors={counts['probe_errors']} control={counts['control']} "
                 f"slowest_s={slowest_s:.1f} interval_s={self._interval_s:g}"
             )
 
@@ -146,6 +149,17 @@ def _http_status(record: logging.LogRecord) -> int | None:
     if position is None or len(args) != 5 or not isinstance(args[position], int):
         return None
     return args[position]
+
+
+def _is_own_probe(record: logging.LogRecord) -> bool:
+    """Whether the gateway itself asked an engine for its metrics.
+
+    An engine without that page refuses every time, while the requests go well.
+    """
+    if record.name != "httpx" or not isinstance(record.args, tuple):
+        return False
+    path = str(record.args[1]).partition("?")[0]
+    return record.args[0] == "GET" and path.endswith(SGLANG_METRICS_PATH)
 
 
 def _without_client(record: logging.LogRecord) -> str:
