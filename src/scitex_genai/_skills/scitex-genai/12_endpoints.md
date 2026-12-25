@@ -16,7 +16,7 @@ description: |
 endpoints:
   tsubame:
     label: Qwen · TSUBAME
-    base_url: http://172.20.0.1:18780/v1
+    base_url: http://localhost:18780/v1
     model: qwen4-35b-a3b-fp8
     api_key_file: /run/secrets/tsubame/tsubame-serve.key
     context_tokens: 262144        # optional
