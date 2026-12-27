@@ -15,7 +15,6 @@ from collections.abc import AsyncIterator, Iterator
 
 import pytest
 
-
 from scitex_genai.gateway._inference import InferenceBackend, InferenceUpstreamPool
 
 SAME_START = [

@@ -3862,8 +3862,8 @@ class InferenceBackend:
         cache_classification: str,
         predicted_uncached_tokens: int,
         selected_alias: str,
-        owner: str,
         client_disconnected: Callable[[], Awaitable[bool]] | None,
+        owner: str | None = None,
     ) -> InferenceUpstream:
         """Remove a queued admission ticket as soon as its caller disappears."""
         acquire = asyncio.create_task(
