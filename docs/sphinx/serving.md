@@ -218,7 +218,8 @@ domain-separated SHA-256 key and removes all raw session headers. On the
 SGLang OpenAI chat and Responses routes, it adds the opaque key as the
 request's top-level `session_id`. If no explicit identity is present,
 body-derived affinity may still keep a request on one backend, but it does not
-register an SGLang session.
+register an SGLang session. Requests of one named session are served one at a time;
+requests whose session was only derived from the body never wait for each other.
 
 Session references are **soft protection, not pinned memory**. Referenced KV
 may still be evicted when unreferenced KV is insufficient. Each request must

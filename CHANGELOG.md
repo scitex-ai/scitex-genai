@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Agents that start with the same text no longer wait for each other. Without a session
+  header the gateway recognises a conversation by its first message, and it served one
+  request per conversation at a time: a batch of agents on one task text was served one by
+  one, while the engine stood nearly idle. The guess now only chooses the upstream. A caller
+  that names its session (`X-SciTeX-Session-ID`) is still served one request at a time.
+  Answers were never mixed: every request keeps its own connection and its own body.
 - `--request-log summary`: refusals of the gateway's own look at an engine's `/metrics` are
   counted as `probe_errors`, no longer as `http_errors`. With an engine that has no such page
   every answered request looked like a failed one (#151).
