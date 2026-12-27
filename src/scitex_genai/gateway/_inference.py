@@ -936,6 +936,8 @@ class _PoolTicket:
     cache_priority: bool = False
     input_tokens: int = 0
     session_id: str = ""
+    #: Whose turn this is: one at a time per owner, and the name the slot is given back under.
+    owner: str = ""
     queued_at: float = 0.0
     bypasses: int = 0
     cold_prefill: bool = False
@@ -1324,8 +1326,16 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
         cache_classification: str = CacheResidency.UNKNOWN.value,
         predicted_uncached_tokens: int | None = None,
         selected_alias: str | None = None,
+        owner: str | None = None,
     ) -> InferenceUpstream:
-        """Place first for cache locality, then wait for that member's capacity."""
+        """Place first for cache locality, then wait for that member's capacity.
+
+        ``session_id`` decides the place. ``owner`` decides whose turn it is: requests of
+        one owner run one after another, and ``release`` takes the owner. It is the
+        session itself unless the caller names another one, as the relay does for a
+        session it only guessed from the text.
+        """
+        owner = session_id if owner is None else owner
         if input_tokens < 0:
             raise ValueError("input_tokens must be >= 0")
         if predicted_uncached_tokens is not None and predicted_uncached_tokens < 0:
@@ -1377,6 +1387,7 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
                 cache_priority=cache_priority,
                 input_tokens=input_tokens,
                 session_id=session_id,
+                owner=owner,
                 cold_prefill=cold_prefill,
                 admission_class=(
                     admission_class
@@ -1402,7 +1413,7 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
                 # Resume promotes the ticket into the ordinary queue under this
                 # same lock. From here it obeys all existing capacity/QoS rules.
             if not was_held and (
-                self._fits(selected, input_tokens, session_id, cold_prefill)
+                self._fits(selected, input_tokens, owner, cold_prefill)
                 and not selected.queued
             ):
                 selected.in_flight += 1
@@ -1575,7 +1586,7 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
         oldest_blocked = not self._fits(
             member,
             oldest.input_tokens,
-            oldest.session_id,
+            oldest.owner,
             oldest.cold_prefill,
         )
         if oldest_blocked and oldest.bypasses >= self.max_admission_bypasses:
@@ -1585,7 +1596,7 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
             ticket
             for ticket in waiters
             if self._fits(
-                member, ticket.input_tokens, ticket.session_id, ticket.cold_prefill
+                member, ticket.input_tokens, ticket.owner, ticket.cold_prefill
             )
         ]
         if not fitting:
@@ -1625,12 +1636,12 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
         waiters = self._waiters[member.alias]
         selected_index = waiters.index(selected)
         for bypassed in list(waiters)[:selected_index]:
-            if not self._session_has_reachable_active(
-                bypassed.session_id
+            if not self._owner_has_reachable_active(
+                bypassed.owner
             ) and not self._fits(
                 member,
                 bypassed.input_tokens,
-                bypassed.session_id,
+                bypassed.owner,
                 bypassed.cold_prefill,
             ):
                 bypassed.bypasses += 1
@@ -1639,13 +1650,13 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
         self,
         member: InferenceUpstream,
         input_tokens: int,
-        session_id: str = "",
+        owner: str = "",
         cold_prefill: bool = False,
     ) -> bool:
         token_capacity = member.token_capacity
         running = self._running_tickets[member.alias]
         return (
-            not self._session_has_reachable_active(session_id)
+            not self._owner_has_reachable_active(owner)
             and member.reachable is not False
             and member.in_flight < member.capacity
             and (not cold_prefill or all(ticket.cold_prefill for ticket in running))
@@ -1660,20 +1671,20 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
             )
         )
 
-    def _session_has_reachable_active(self, session_id: str) -> bool:
-        """Serialize a session unless its prior owner is authoritatively fenced."""
-        if not session_id:
+    def _owner_has_reachable_active(self, owner: str) -> bool:
+        """Serialize an owner unless its prior request is authoritatively fenced."""
+        if not owner:
             return False
         return any(
             member.reachable is not False
-            and any(ticket.session_id == session_id for ticket in running)
+            and any(ticket.owner == owner for ticket in running)
             for member in self.upstreams
             for running in (self._running_tickets[member.alias],)
         )
 
     def _block_reason(self, member: InferenceUpstream, ticket: _PoolTicket) -> str:
         """Explain the first deterministic gateway condition blocking a ticket."""
-        if self._session_has_reachable_active(ticket.session_id):
+        if self._owner_has_reachable_active(ticket.owner):
             return "session-serialization"
         if member.in_flight >= member.capacity:
             return "request-capacity"
@@ -1711,15 +1722,16 @@ class InferenceUpstreamPool(StickyPool[InferenceUpstream]):
                 (
                     ticket
                     for ticket in running
-                    if ticket.session_id == session_id
+                    if ticket.owner == session_id
                     and ticket.input_tokens == input_tokens
                 ),
                 None,
             )
             if matched is None and not session_id and running:
                 matched = running[0]
-            # Member + session + token count is unique while the member is
-            # reachable because session serialization is enforced there. It
+            # ``session_id`` is the owner given to ``acquire``.
+            # Member + owner + token count is unique while the member is
+            # reachable because owner serialization is enforced there. It
             # remains unique on a fenced member while a retry runs elsewhere.
             # A duplicate or late cleanup therefore cannot consume a newer
             # ticket from another member.
@@ -3016,6 +3028,10 @@ class InferenceBackend:
             body, path, enabled=self.cache_report_enabled
         )
         routing_session = session or ""
+        # Only a caller that names its session is served one request at a time. A session
+        # guessed from the first message is good enough to choose the upstream, not to make
+        # anybody wait: many agents started on one task text share that message.
+        slot_owner = explicit_session or secrets.token_hex(16)
         qos_kind = (
             self.continuation_qos.classify(qos_session)
             if self.continuation_qos.enabled
@@ -3102,6 +3118,7 @@ class InferenceBackend:
                         cache_classification=cache_classification.value,
                         predicted_uncached_tokens=prediction.predicted_uncached_tokens,
                         selected_alias=predicted_alias,
+                        owner=slot_owner,
                         client_disconnected=client_disconnected,
                     )
                     current_generation = (
@@ -3112,7 +3129,7 @@ class InferenceBackend:
                             await self.pool.release(
                                 upstream,
                                 input_tokens=input_tokens,
-                                session_id=routing_session,
+                                session_id=slot_owner,
                                 cold_prefill=cold_prefill,
                             )
                             raise InferenceAdmissionError(
@@ -3245,7 +3262,7 @@ class InferenceBackend:
                         self.pool.release(
                             upstream,
                             input_tokens=input_tokens,
-                            session_id=routing_session,
+                            session_id=slot_owner,
                             cold_prefill=cold_prefill,
                         )
                     )
@@ -3521,7 +3538,7 @@ class InferenceBackend:
                             dispatch_request_id,
                             headers=forwarded,
                             input_tokens=input_tokens,
-                            session_id=routing_session,
+                            session_id=slot_owner,
                             cold_prefill=cold_prefill,
                             request_observation=request_observation,
                         )
@@ -3586,7 +3603,7 @@ class InferenceBackend:
                             dispatch_request_id,
                             headers=forwarded,
                             input_tokens=input_tokens,
-                            session_id=routing_session,
+                            session_id=slot_owner,
                             cold_prefill=cold_prefill,
                             request_observation=request_observation,
                         )
@@ -3618,7 +3635,7 @@ class InferenceBackend:
                             dispatch_request_id,
                             headers=forwarded,
                             input_tokens=input_tokens,
-                            session_id=routing_session,
+                            session_id=slot_owner,
                             cold_prefill=cold_prefill,
                             request_observation=request_observation,
                         )
@@ -3687,6 +3704,7 @@ class InferenceBackend:
                         ttft_s=ttft_s,
                         input_tokens=input_tokens,
                         session_id=routing_session,
+                        slot_owner=slot_owner,
                         continuation_handoff=continuation_handoff,
                         request_id=dispatch_request_id if rid_confirmed else "",
                         request_headers=forwarded,
@@ -3845,6 +3863,7 @@ class InferenceBackend:
         predicted_uncached_tokens: int,
         selected_alias: str,
         client_disconnected: Callable[[], Awaitable[bool]] | None,
+        owner: str | None = None,
     ) -> InferenceUpstream:
         """Remove a queued admission ticket as soon as its caller disappears."""
         acquire = asyncio.create_task(
@@ -3859,6 +3878,7 @@ class InferenceBackend:
                 cache_classification=cache_classification,
                 predicted_uncached_tokens=predicted_uncached_tokens,
                 selected_alias=selected_alias,
+                owner=owner,
             )
         )
         if client_disconnected is None:
@@ -3998,6 +4018,7 @@ class InferenceBackend:
         ttft_s: float | None = None,
         input_tokens: int = 0,
         session_id: str = "",
+        slot_owner: str | None = None,
         continuation_handoff: _ContinuationHandoff | None = None,
         successful_session: str = "",
         cold_prefill: bool = False,
@@ -4129,7 +4150,7 @@ class InferenceBackend:
                     response,
                     upstream,
                     input_tokens=input_tokens,
-                    session_id=session_id,
+                    session_id=session_id if slot_owner is None else slot_owner,
                     cold_prefill=cold_prefill,
                     release_capacity=release_capacity,
                     request_id=request_id,
