@@ -548,8 +548,5 @@ MODELS = pd.DataFrame(
 )
 
 
-# curl -L -X GET 'https://api.deepseek.com/models' \
-# -H 'Accept: application/json' \
-# -H 'Authorization: Bearer sk-43412ea536ff482e87a38010231ce7c3'
 
 # EOF
