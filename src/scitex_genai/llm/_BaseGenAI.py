@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # Timestamp: "2025-05-03 11:55:54 (ywatanabe)"
-# File: /home/ywatanabe/proj/scitex_repo/src/scitex/ai/_gen_ai/_BaseGenAI.py
+# File: ~/proj/scitex_repo/src/scitex/ai/_gen_ai/_BaseGenAI.py
 # ----------------------------------------
 import os
 

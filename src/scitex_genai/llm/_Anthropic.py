@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # Timestamp: "2025-06-24 19:20:24 (ywatanabe)"
-# File: /home/ywatanabe/proj/scitex_repo/src/scitex/ai/_gen_ai/_Anthropic.py
+# File: ~/proj/scitex_repo/src/scitex/ai/_gen_ai/_Anthropic.py
 # ----------------------------------------
 import os
 
@@ -144,14 +144,14 @@ def main() -> None:
         n_keep=10,
     )
     log.info(ai("hi"))
-    log.info(ai("My name is Yusuke"))
+    log.info(ai("My name is Alex"))
     log.info(ai("do you remember my name?"))
 
     log.info(
         ai(
             "hi, could you tell me what is in the pic?",
             images=[
-                "/home/ywatanabe/Downloads/2560px-Gfp-wisconsin-madison-the-nature-boardwalk.jpg"
+                "/path/to/example.jpg"
             ],
         )
     )

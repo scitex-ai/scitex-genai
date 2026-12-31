@@ -56,21 +56,18 @@ fi
 
 # Apptainer scratch, and the project bind, are SPARTAN facts — used where Spartan
 # is, skipped where it is not. On Spartan the shared project filesystem keeps HOME
-# clean and $HOME/.scitex is a symlink into punim0264, so the bind is what makes
+# clean and $HOME/.scitex is a symlink into the project, so the bind is what makes
 # that symlink resolve inside the container. On the scitex-org-cpu runners neither
 # is true: /data does not exist, `mkdir -p` on it fails with EACCES, and the whole
 # job dies there before a single test runs (measured 2026-09-06 on run 34009594049:
 # "mkdir: cannot create directory '/data': Permission denied"). Deciding by what is
 # PRESENT rather than by which pool we assume we are on is what makes this wrapper
 # run wherever the job was scheduled.
-# The site path is a DEFAULT, not a constant: an external contributor has no
-# Spartan account and no such tree, and the operator's point (2026-09-06) is that
-# a site-only assumption locks them out of our CI entirely. Overridable so the
-# non-Spartan branch can be exercised on a machine that happens to have the tree.
+# SCITEX_CI_PROJECT_DIR can name the project directory on Spartan.
 # NOTE for whoever tests this: pick an absent path DELIBERATELY. "/nonexistent" is
 # not absent on every machine — on this fleet it is another suite's fixture root, so
 # a control using it silently takes the PRESENT branch and proves nothing.
-SPARTAN_PROJECT="${SCITEX_CI_PROJECT_DIR-/data/gpfs/projects/punim0264}"
+SPARTAN_PROJECT="${SCITEX_CI_PROJECT_DIR:-}"
 BIND_ARGS=()
 if [ -n "${SCITEX_CI_SCRATCH:-}" ]; then
     # STATED WINS. The operator's instruction, 2026-09-06: "where the tests run
@@ -78,8 +75,8 @@ if [ -n "${SCITEX_CI_SCRATCH:-}" ]; then
     # second-guesses that. A caller that says where to work is never overruled
     # by what this script happens to find on the filesystem.
     export APPTAINER_TMPDIR="${SCITEX_CI_SCRATCH%/}/apptainer-tmp"
-elif [ -d "$SPARTAN_PROJECT" ]; then
-    export APPTAINER_TMPDIR="$SPARTAN_PROJECT/ywatanabe/ci/apptainer-tmp"
+elif [ -n "$SPARTAN_PROJECT" ] && [ -d "$SPARTAN_PROJECT" ]; then
+    export APPTAINER_TMPDIR="$SPARTAN_PROJECT/$(id -un)/ci/apptainer-tmp"
     BIND_ARGS=(--bind "$SPARTAN_PROJECT")
 else
     # Nobody said, and the site tree is not here. $RUNNER_TEMP is the runner's

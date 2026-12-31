@@ -4,7 +4,7 @@
   "production_change": false,
   "measurement_status": "unmeasured",
   "sglang_commit": "4ccff141dbe992794f9da6c3aa23535b4f72000d",
-  "sglang_image": "/data/scratch/projects/punim0264/ywatanabe/containers/sglang-qwen38-cu12-amd64-45e39d4c5bcf.sif",
+  "sglang_image": "/path/to/serve-data/containers/sglang-qwen38-cu12-amd64-45e39d4c5bcf.sif",
   "sglang_image_sha256": "b742f112f8403417c781216e9d4cf9d7eff49f2d6127e682805c40225a74cab2",
   "model_manifest_files": [
     "config.json",

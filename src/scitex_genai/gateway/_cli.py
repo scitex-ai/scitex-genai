@@ -526,6 +526,11 @@ def main(
     summary = None
     if args.request_log == "summary":
         summary = RequestLogSummary(log.info)
+        if not log.isEnabledFor(slogging.INFO):
+            log.warning(
+                "--request-log summary: its lines are hidden by the log level, and "
+                "good requests are not written one by one. Set SCITEX_LOGGING_LEVEL=INFO"
+            )
         for name in HTTP_LOGGERS:
             slogging.getLogger(name).addFilter(summary)
     journal = summary.journal if summary is not None else log.info

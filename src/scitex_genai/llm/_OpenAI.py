@@ -4,7 +4,7 @@
 
 import scitex_str
 
-THIS_FILE = "/home/ywatanabe/proj/scitex_repo/src/scitex/ai/_gen_ai/_OpenAI.py"
+THIS_FILE = "~/proj/scitex_repo/src/scitex/ai/_gen_ai/_OpenAI.py"
 
 
 """Imports"""
@@ -227,7 +227,7 @@ def main() -> None:
     #     ai(
     #         "hi, could you tell me what is in the pic?",
     #         images=[
-    #             "/home/ywatanabe/Downloads/2560px-Gfp-wisconsin-madison-the-nature-boardwalk.jpg"
+    #             "/path/to/example.jpg"
     #         ],
     #     )
     # )
