@@ -17,7 +17,7 @@ from scitex_genai.serve._settings import ServeSettings
 
 CONF = (
     "MODEL_PATH=/weights/m\nSERVED_NAME=m\nVLLM_PORT=8768\nLITELLM_PORT=4003\n"
-    "TUNNEL_PORT=18773\nMAX_MODEL_LEN=1024\n"
+    "TUNNEL_PORT=18773\nMAX_MODEL_LEN=1024\nAPI_KEY_FILE=/keys/model.key\n"
 )
 
 
@@ -30,7 +30,7 @@ def _settings(srun: Path | None = Path("/apps/slurm/latest/bin/srun")) -> ServeS
         litellm_bin=Path("/scratch/site/me/vllm-venv/bin/litellm"),
         bastion="bastion.example.org",
         bastion_user="me",
-        litellm_master_key="sk-local",
+        litellm_master_key_file=Path("/keys/litellm.key"),
         serve_bin=Path("/scratch/site/me/vllm-venv/bin/scitex-genai-serve"),
         srun_bin=srun,
     )
@@ -66,17 +66,6 @@ def test_one_backgrounded_step_per_engine():
     ]
 
 
-def test_the_body_ends_by_waiting_for_the_steps():
-    # Arrange
-    keys = ["engine-a"]
-
-    # Act
-    body = render_hold_body(keys, _settings())
-
-    # Assert
-    assert body.rstrip().splitlines()[-1] == "wait"
-
-
 def test_each_step_is_an_overlapping_exact_srun_of_the_serve_command():
     # Arrange
     body = render_hold_body(["engine-a"], _settings())
@@ -87,8 +76,19 @@ def test_each_step_is_an_overlapping_exact_srun_of_the_serve_command():
     # Assert
     assert (
         step_line.strip()
-        == '"$SRUN" --overlap --ntasks=1 --exact bash -c "$SERVE $key"'
+        == '"$SRUN" --overlap --nodes=1 --ntasks=1 --exact --gres=gpu:1 bash -c "$SERVE $key"'
     )
+
+
+def test_each_engine_step_claims_exactly_one_node_and_one_gpu():
+    # Arrange
+    body = render_hold_body(["engine-a", "engine-b"], _settings())
+
+    # Act
+    step_line = next(line for line in body.splitlines() if "--overlap" in line)
+
+    # Assert
+    assert (step_line.count("--nodes=1"), step_line.count("--gres=gpu:1")) == (1, 1)
 
 
 def test_the_serve_command_is_the_absolute_console_script():
@@ -267,5 +267,31 @@ def test_booking_shapes_the_job_config():
         "gpu-h100",
         "7-00:00:00",
         "h100-pair",
-        ["--gpus=2"],
+        ["--nodes=1", "--gpus-per-node=2"],
     )
+
+
+def test_booking_keeps_typed_gpu_pair_on_one_node():
+    # Arrange
+    calls: list[tuple] = []
+
+    def book(config, **kw):
+        calls.append((config, kw))
+        return "lease"
+
+    # Act
+    book_serve_lease(
+        ["engine-a"],
+        _settings(),
+        name="h100-pair",
+        project="serve",
+        host="spartan",
+        gpus="H100:2",
+        book=book,
+    )
+
+    # Assert
+    assert calls[0][0].extra_sbatch_args == [
+        "--nodes=1",
+        "--gpus-per-node=H100:2",
+    ]

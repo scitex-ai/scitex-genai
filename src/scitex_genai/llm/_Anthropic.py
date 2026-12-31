@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # Timestamp: "2025-06-24 19:20:24 (ywatanabe)"
-# File: /home/ywatanabe/proj/scitex_repo/src/scitex/ai/_gen_ai/_Anthropic.py
+# File: ~/proj/scitex_repo/src/scitex/ai/_gen_ai/_Anthropic.py
 # ----------------------------------------
 import os
 
@@ -30,8 +30,11 @@ from typing import Dict, Generator, List, Optional
 
 import anthropic
 import matplotlib.pyplot as plt
+import scitex_logging as slogging
 
 from ._BaseGenAI import BaseGenAI
+
+log = slogging.getLogger(__name__)
 
 """Functions & Classes"""
 
@@ -86,7 +89,7 @@ class Anthropic(BaseGenAI):
                                 "type": "image",
                                 "source": {
                                     "type": "base64",
-                                    "media_type": "image/jpeg",
+                                    "media_type": item.get("_mime") or "image/jpeg",
                                     "data": item["_image"],
                                 },
                             }
@@ -140,15 +143,15 @@ def main() -> None:
         api_key=os.getenv("ANTHROPIC_API_KEY"),
         n_keep=10,
     )
-    print(ai("hi"))
-    print(ai("My name is Yusuke"))
-    print(ai("do you remember my name?"))
+    log.info(ai("hi"))
+    log.info(ai("My name is Alex"))
+    log.info(ai("do you remember my name?"))
 
-    print(
+    log.info(
         ai(
             "hi, could you tell me what is in the pic?",
             images=[
-                "/home/ywatanabe/Downloads/2560px-Gfp-wisconsin-madison-the-nature-boardwalk.jpg"
+                "/path/to/example.jpg"
             ],
         )
     )
