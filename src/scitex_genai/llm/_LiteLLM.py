@@ -25,6 +25,7 @@ non-trivial and the default backend must not pay it.
 """
 
 from ._BaseGenAI import BaseGenAI
+from ._OpenAI import image_url_part
 from ._PARAMS import MODELS
 
 # scitex-genai provider name -> litellm model-string prefix.
@@ -112,7 +113,10 @@ class LiteLLM(BaseGenAI):
         max_tokens=4096,
         base_url=None,
         provider=None,
+        api_key_source=None,
     ):
+        if api_key_source is not None:
+            api_key = api_key_source()
         if provider is None:
             provider = "OpenAI" if base_url else _resolve_provider(model)
         if api_key is None and not base_url:
@@ -135,6 +139,7 @@ class LiteLLM(BaseGenAI):
             chat_history=chat_history,
             max_tokens=max_tokens if max_tokens is not None else 4096,
             base_url=base_url,
+            api_key_source=api_key_source,
         )
 
     def _init_client(self):
@@ -147,7 +152,7 @@ class LiteLLM(BaseGenAI):
         kwargs = dict(
             model=self.litellm_model,
             messages=self.history,
-            api_key=self.api_key or None,
+            api_key=self._current_api_key() or None,
             base_url=self.base_url,
             seed=self.seed,
             stream=stream,
@@ -200,14 +205,10 @@ class LiteLLM(BaseGenAI):
                     if item["type"] == "text":
                         content.append({"type": "text", "text": item["text"]})
                     elif item["type"] == "_image":
-                        content.append(
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": f"data:image/jpeg;base64,{item['_image']}"
-                                },
-                            }
-                        )
+                        content.append(image_url_part(item))
+                    else:
+                        # Already in wire form (formatted on an earlier turn).
+                        content.append(item)
                 formatted_msg = {"role": msg["role"], "content": content}
             else:
                 formatted_msg = {

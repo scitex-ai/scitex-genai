@@ -43,12 +43,14 @@ on attribute access — import paths are stable as features land.
 
    installation
    quickstart
+   serving
 
 .. toctree::
    :maxdepth: 2
    :caption: API Reference
 
    api
+   gateway
 
 
 Indices and tables

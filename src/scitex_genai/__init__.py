@@ -41,7 +41,11 @@ def __getattr__(name):
         from .llm import GenAI
 
         return GenAI
+    if name in ("endpoints", "conversation"):
+        import importlib
+
+        return importlib.import_module(f".{name}", __name__)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__ = ["__version__", "GenAI"]
+__all__ = ["__version__", "GenAI", "endpoints"]

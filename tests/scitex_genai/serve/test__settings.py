@@ -11,6 +11,9 @@ import pytest
 from scitex_genai.serve._settings import load_serve_settings
 
 KEY_ENV = "SCITEX_SERVE_LITELLM_MASTER_KEY"
+FILE_ENV = "SCITEX_SERVE_LITELLM_MASTER_KEY_FILE"
+FILE_LINE = "  litellm_master_key_file: /keys/litellm.key\n"
+GIVEN = "must-not-be-shown"
 FULL = (
     "serve:\n"
     "  base: /scratch/site/me\n"
@@ -19,19 +22,20 @@ FULL = (
     "  bastion: bastion.example.org\n"
     "  bastion_user: me\n"
     "  proxy_command: /home/me/bin/cloudflared access ssh --hostname bastion.example.org\n"
-    "  litellm_master_key: sk-local\n"
+    "  litellm_master_key_file: /keys/litellm.key\n"
 )
 
 
 @pytest.fixture
 def clean_env() -> Iterator[None]:
-    saved = os.environ.pop(KEY_ENV, None)
+    saved = dict(os.environ)
+    os.environ.pop(KEY_ENV, None)
+    os.environ.pop(FILE_ENV, None)
     try:
         yield
     finally:
-        os.environ.pop(KEY_ENV, None)
-        if saved is not None:
-            os.environ[KEY_ENV] = saved
+        os.environ.clear()
+        os.environ.update(saved)
 
 
 def _raised(call) -> BaseException | None:
@@ -84,16 +88,16 @@ def test_logs_and_binaries_default_under_base(tmp_path: Path, clean_env):
     )
 
 
-def test_the_master_key_can_come_from_the_environment(tmp_path: Path, clean_env):
+def test_the_key_file_can_be_named_in_the_environment(tmp_path: Path, clean_env):
     # Arrange
-    path = _write(tmp_path, FULL.replace("  litellm_master_key: sk-local\n", ""))
-    os.environ[KEY_ENV] = "sk-from-env"
+    path = _write(tmp_path, FULL.replace(FILE_LINE, ""))
+    os.environ[FILE_ENV] = "/keys/from-env.key"
 
     # Act
     settings = load_serve_settings(path)
 
     # Assert
-    assert settings.litellm_master_key == "sk-from-env"
+    assert settings.litellm_master_key_file == Path("/keys/from-env.key")
 
 
 def test_source_names_the_file(tmp_path: Path, clean_env):
@@ -120,7 +124,7 @@ def test_a_missing_file_is_refused_by_path(tmp_path: Path, clean_env):
 
 def test_a_missing_base_is_refused(tmp_path: Path, clean_env):
     # Arrange
-    path = _write(tmp_path, "serve:\n  bastion: b\n  litellm_master_key: k\n")
+    path = _write(tmp_path, "serve:\n  bastion: b\n  litellm_master_key_file: /k\n")
 
     # Act
     raised = _raised(lambda: load_serve_settings(path))
@@ -129,15 +133,15 @@ def test_a_missing_base_is_refused(tmp_path: Path, clean_env):
     assert "serve.base" in str(raised)
 
 
-def test_a_missing_master_key_is_refused(tmp_path: Path, clean_env):
+def test_a_missing_key_file_is_refused_with_the_line_to_add(tmp_path: Path, clean_env):
     # Arrange
-    path = _write(tmp_path, FULL.replace("  litellm_master_key: sk-local\n", ""))
+    path = _write(tmp_path, FULL.replace(FILE_LINE, ""))
 
     # Act
     raised = _raised(lambda: load_serve_settings(path))
 
     # Assert
-    assert "litellm_master_key" in str(raised)
+    assert "   litellm_master_key_file: ~/.scitex/genai/litellm.key" in str(raised)
 
 
 def test_a_relative_base_is_refused(tmp_path: Path, clean_env):
@@ -149,3 +153,81 @@ def test_a_relative_base_is_refused(tmp_path: Path, clean_env):
 
     # Assert
     assert isinstance(raised, ValueError)
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        "serve.litellm_master_key (or SCITEX_SERVE_LITELLM_MASTER_KEY) gives the key itself",
+        "umask 077",
+        "   litellm_master_key_file: ~/.scitex/genai/litellm.key",
+        "3. Remove the line litellm_master_key",
+        "4. Clients of the sidecar then use the new key.",
+    ],
+    ids=["what", "make", "name", "remove", "clients"],
+)
+def test_a_key_in_the_config_is_refused_with_the_steps(tmp_path: Path, clean_env, part):
+    # Arrange
+    path = _write(tmp_path, FULL + f"  litellm_master_key: {GIVEN}\n")
+
+    # Act
+    raised = _raised(lambda: load_serve_settings(path))
+
+    # Assert
+    assert part in str(raised)
+
+
+def test_a_key_in_the_environment_is_refused_too(tmp_path: Path, clean_env):
+    # Arrange
+    path = _write(tmp_path, FULL)
+    os.environ[KEY_ENV] = GIVEN
+
+    # Act
+    raised = _raised(lambda: load_serve_settings(path))
+
+    # Assert
+    assert "3. Remove the line" in str(raised)
+
+
+def test_the_refusal_does_not_show_the_key(tmp_path: Path, clean_env):
+    # Arrange
+    path = _write(tmp_path, FULL + f"  litellm_master_key: {GIVEN}\n")
+
+    # Act
+    raised = _raised(lambda: load_serve_settings(path))
+
+    # Assert
+    assert (type(raised), GIVEN in str(raised)) == (ValueError, False)
+
+
+def test_a_relative_key_file_is_refused(tmp_path: Path, clean_env):
+    # Arrange
+    path = _write(tmp_path, FULL.replace("/keys/litellm.key", "litellm.key"))
+
+    # Act
+    raised = _raised(lambda: load_serve_settings(path))
+
+    # Assert
+    assert "serve.litellm_master_key_file must be an absolute path" in str(raised)
+
+
+def test_the_sidecar_listens_on_this_machine_only_by_default(tmp_path: Path, clean_env):
+    # Arrange
+    path = _write(tmp_path, FULL)
+
+    # Act
+    settings = load_serve_settings(path)
+
+    # Assert
+    assert settings.litellm_host == "127.0.0.1"
+
+
+def test_the_address_of_the_sidecar_is_a_setting(tmp_path: Path, clean_env):
+    # Arrange
+    path = _write(tmp_path, FULL + "  litellm_host: 192.0.2.7\n")
+
+    # Act
+    settings = load_serve_settings(path)
+
+    # Assert
+    assert settings.litellm_host == "192.0.2.7"
