@@ -201,8 +201,8 @@ def test_the_timer_writes_the_summary_by_itself():
     assert written.wait(5)
 
 
-def test_a_stop_by_systemd_does_not_lose_the_last_summary(tmp_path):
-    # Arrange
+def _run_until_stopped(tmp_path, level):
+    """The status of one refused request, and all the gateway wrote until its stop."""
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
@@ -216,6 +216,7 @@ def test_a_stop_by_systemd_does_not_lose_the_last_summary(tmp_path):
         **os.environ,
         "SCITEX_GENAI_GATEWAY_API_KEY": "k",
         "SCITEX_DIR": str(tmp_path / "state"),
+        "SCITEX_LOGGING_LEVEL": level,
     }
     with said.open("w") as out:
         gateway = subprocess.Popen(
@@ -239,11 +240,27 @@ def test_a_stop_by_systemd_does_not_lose_the_last_summary(tmp_path):
             break
         except httpx.TransportError:
             time.sleep(0.1)
-    # Act
     gateway.send_signal(signal.SIGTERM)
     gateway.wait(20)
+    return status, said.read_text()
+
+
+def test_a_stop_by_systemd_does_not_lose_the_last_summary(tmp_path):
+    # Arrange
+    level = "INFO"
+    # Act
+    status, said = _run_until_stopped(tmp_path, level)
     # Assert
-    assert (status, "http_errors=1" in said.read_text()) == (401, True)
+    assert (status, "http_errors=1" in said) == (401, True)
+
+
+def test_a_log_level_that_hides_the_summary_is_said_at_the_start(tmp_path):
+    # Arrange
+    level = "WARNING"
+    # Act
+    _, said = _run_until_stopped(tmp_path, level)
+    # Assert
+    assert "--request-log summary: its lines are hidden" in said
 
 
 def installed():

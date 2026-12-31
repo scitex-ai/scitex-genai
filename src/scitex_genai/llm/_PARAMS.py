@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # Timestamp: "2026-01-16 04:02:17 (ywatanabe)"
-# File: /home/ywatanabe/proj/scitex-code/src/scitex/ai/_gen_ai/_PARAMS.py
+# File: ~/proj/scitex-code/src/scitex/ai/_gen_ai/_PARAMS.py
 
 
 __FILE__ = __file__
 
-THIS_FILE = "/home/ywatanabe/proj/scitex_repo/src/scitex/ai/_gen_ai/PARAMS.py"
+THIS_FILE = "~/proj/scitex_repo/src/scitex/ai/_gen_ai/PARAMS.py"
 
 import pandas as pd
 

@@ -637,7 +637,7 @@ def test_scheduler_profile_keeps_measured_invariants(profile_id: str):
         conf.model_manifest_sha256,
     ) == (
         "sglang",
-        "/data/scratch/projects/punim0264/ywatanabe/hf/Qwen3.8-27B-FP8",
+        "/path/to/serve-data/hf/Qwen3.8-27B-FP8",
         "qwen38-27b-canary",
         2,
         1_000_000,

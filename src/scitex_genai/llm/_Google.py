@@ -3,7 +3,7 @@
 # Timestamp: "2025-02-06 13:47:23 (ywatanabe)"
 # File: _Google.py
 
-THIS_FILE = "/home/ywatanabe/proj/scitex_repo/src/scitex/ai/_gen_ai/_Google.py"
+THIS_FILE = "~/proj/scitex_repo/src/scitex/ai/_gen_ai/_Google.py"
 
 
 """

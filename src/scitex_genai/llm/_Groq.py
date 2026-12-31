@@ -2,7 +2,7 @@
 # Time-stamp: "2024-11-28 02:47:54 (ywatanabe)"
 # File: ./scitex_repo/src/scitex/ai/_gen_ai/_Groq.py
 
-THIS_FILE = "/home/ywatanabe/proj/scitex_repo/src/scitex/ai/_gen_ai/_Groq.py"
+THIS_FILE = "~/proj/scitex_repo/src/scitex/ai/_gen_ai/_Groq.py"
 
 """
 Functionality:
