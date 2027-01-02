@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.9] - 2027-01-02
+
+### Added
+
+- `check_context()` and the gateway's `POST /v1/context/check` check whether a
+  prompt fits while reserving tokens for the answer. They report the prompt
+  count and context limit when available, and return both in the error when
+  the budget is exceeded. An unknown limit or count yields an unknown result.
+
 ## [0.4.8] - 2026-12-31
 
 ### Fixed
