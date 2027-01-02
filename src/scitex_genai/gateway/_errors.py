@@ -1,5 +1,7 @@
 """Errors raised by the structured model gateway."""
 
+from typing import Any
+
 
 class GatewayError(RuntimeError):
     """Base class for gateway failures safe to map to an API response."""
@@ -131,3 +133,14 @@ class HomeMemberReloading(GatewayError):
 
 class NoAccountAvailable(GatewayError):
     """No configured account can currently accept a request."""
+
+
+def openai_error(message: str, error_type: str, status: int) -> dict[str, Any]:
+    """The OpenAI error envelope, for the routes an OpenAI-protocol client calls.
+
+    A gateway-generated refusal on ``/v1/chat/completions`` or
+    ``/v1/responses`` wrapped in the Anthropic envelope reaches Codex as an
+    opaque deserialisation failure instead of "Invalid API key" or the
+    worded upstream refusal. Upstream errors are relayed verbatim either way.
+    """
+    return {"error": {"message": message, "type": error_type, "code": status}}
