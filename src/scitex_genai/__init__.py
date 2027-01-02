@@ -30,6 +30,8 @@ __DIR__ = os.path.dirname(__FILE__)
 from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
 from importlib.metadata import version as _version
 
+from .context import ContextCheck, ContextOverflowError, check_context
+
 try:
     __version__ = _version("scitex-genai")
 except _PackageNotFoundError:
@@ -48,4 +50,11 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__ = ["__version__", "GenAI", "endpoints"]
+__all__ = [
+    "__version__",
+    "GenAI",
+    "endpoints",
+    "ContextCheck",
+    "ContextOverflowError",
+    "check_context",
+]
