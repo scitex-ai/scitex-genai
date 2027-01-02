@@ -57,6 +57,7 @@ dependencies = [
     "numpy",
     "pandas",
     "requests",
+    "tiktoken",
     "tqdm",
     # SciTeX standalone deps (only those actually imported by src/)
     "scitex-config>=0.3.6",

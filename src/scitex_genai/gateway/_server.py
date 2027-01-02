@@ -17,18 +17,15 @@ from ._anthropic import (
     codex_events_to_anthropic,
 )
 from ._codex import CodexBackend
-from ._drain import DEFAULT_DRAIN_TIMEOUT_S
 from ._errors import GatewayError, UpstreamError
-from ._health import public_upstream_url
+from ._errors import openai_error as _openai_error
 from ._identity import GatewayIdentity, gateway_identity
-from ._inference import (
-    InferenceBackend,
-    InferenceDrainTimeout,
-    InferenceMemberQuiesceTimeout,
-    InferenceMemberResumeError,
-    estimate_input_tokens,
-)
+from ._inference import InferenceBackend
 from ._opencode import OpenCodeBackend
+from ._routes._admin import register_admin
+from ._routes._context import register_context_check
+from ._routes._health import register_health
+from ._routes._opencode import register_opencode
 from ._secrets import resolve_gateway_key
 
 log = slogging.getLogger(__name__)
@@ -109,31 +106,10 @@ def _anthropic_error(message: str, error_type: str = "api_error") -> dict[str, A
     return {"type": "error", "error": {"type": error_type, "message": message}}
 
 
-def _openai_error(message: str, error_type: str, status: int) -> dict[str, Any]:
-    """The OpenAI error envelope, for the routes an OpenAI-protocol client calls.
-
-    A gateway-generated refusal on ``/v1/chat/completions`` or
-    ``/v1/responses`` wrapped in the Anthropic envelope reaches Codex as an
-    opaque deserialisation failure instead of "Invalid API key" or the
-    worded upstream refusal. Upstream errors are relayed verbatim either way.
-    """
-    return {"error": {"message": message, "type": error_type, "code": status}}
-
-
 def _error_for(path: str, message: str, error_type: str, status: int) -> dict[str, Any]:
     if path.startswith("/v1/messages"):
         return _anthropic_error(message, error_type)
     return _openai_error(message, error_type, status)
-
-
-def _estimate_tokens(body: dict[str, Any]) -> int:
-    """Conservative fallback until a Codex tokenizer is exposed."""
-    serialized = json.dumps(
-        {"system": body.get("system"), "messages": body.get("messages")},
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-    return estimate_input_tokens(serialized.encode("utf-8"))
 
 
 def _codex_responses_payload(body: dict[str, Any]) -> dict[str, Any]:
@@ -252,7 +228,7 @@ def create_app(
     key is given to another service does not need them.
     """
     try:
-        from fastapi import APIRouter, FastAPI, Request
+        from fastapi import FastAPI, Request
         from fastapi.responses import JSONResponse, StreamingResponse
     except ImportError as exc:
         raise RuntimeError("Gateway server requires scitex-genai[gateway]") from exc
@@ -305,270 +281,13 @@ def create_app(
             _request_token(request).encode(), expected_key.encode()
         )
 
-    @app.get("/health")
-    async def health() -> Any:
-        if opencode:
-            assert isinstance(backend, OpenCodeBackend)
-            return {
-                "status": "ok",
-                "provider": "opencode-serve",
-                "serve_url": backend.serve_url,
-            }
-        if relaying:
-            members = backend.pool.status()
-            if not backend.active_health_probe:
-                drain = await backend.pool.drain_state()
-                for member in members:
-                    member["url"] = public_upstream_url(member["url"])
-                status = {
-                    "status": "draining" if drain.draining else "ok",
-                    "ready": drain.ready,
-                    "provider": backend.provider,
-                    "health_strategy": backend.health_strategy,
-                    "upstreams": [
-                        public_upstream_url(upstream.base_url)
-                        for upstream in backend.pool.upstreams
-                    ],
-                    "members": members,
-                    "active_members": sum(member["active"] for member in members),
-                    "in_flight": drain.in_flight,
-                    "queued": drain.queued,
-                    "held": sum(member.get("held", 0) for member in members),
-                    "draining": drain.draining,
-                    "cache_admission": backend.cache_admission.snapshot(),
-                    "continuation_qos": backend.continuation_qos.snapshot(),
-                    "request_lifecycle": backend.request_health_snapshot(),
-                    "cache_report": {
-                        "mode": (
-                            "sglang-openai-enabled"
-                            if backend.cache_report_enabled
-                            else "disabled"
-                        )
-                    },
-                    "external": backend.health_status(),
-                    "gateway": process_identity.as_dict(),
-                }
-                if any("token_capacity" in member for member in members):
-                    status["input_tokens_in_flight"] = sum(
-                        member["input_tokens_in_flight"] for member in members
-                    )
-                    status["input_tokens_queued"] = sum(
-                        member["input_tokens_queued"] for member in members
-                    )
-                return status if drain.ready else JSONResponse(status, status_code=503)
-            reachability = await backend.probe_upstreams()
-            members = backend.pool.status()
-            for member, observed in zip(members, reachability, strict=True):
-                admission_eligible = member["active"]
-                member["url"] = public_upstream_url(member["url"])
-                member["configured"] = True
-                member["admission_eligible"] = admission_eligible
-                member["reachable"] = observed.reachable
-                member["ready"] = observed.readiness
-                member["active"] = admission_eligible and observed.readiness
-                member["reachability"] = observed.as_dict()
-            active_members = sum(member["active"] for member in members)
-            reachable_members = sum(member["reachable"] for member in members)
-            ready_members = sum(member["ready"] for member in members)
-            admission_eligible_members = sum(
-                member["admission_eligible"] for member in members
-            )
-            drain = await backend.pool.drain_state()
-            status = {
-                "status": (
-                    "draining"
-                    if drain.draining
-                    else ("ok" if active_members else "degraded")
-                ),
-                "ready": drain.ready and bool(active_members),
-                "provider": backend.provider,
-                "health_strategy": backend.health_strategy,
-                "upstreams": [
-                    public_upstream_url(upstream.base_url)
-                    for upstream in backend.pool.upstreams
-                ],
-                "members": members,
-                "configured_members": len(members),
-                "admission_eligible_members": admission_eligible_members,
-                "reachable_members": reachable_members,
-                "ready_members": ready_members,
-                "active_members": active_members,
-                "in_flight": drain.in_flight,
-                "queued": drain.queued,
-                "held": sum(member.get("held", 0) for member in members),
-                "draining": drain.draining,
-                "cache_admission": backend.cache_admission.snapshot(),
-                "continuation_qos": backend.continuation_qos.snapshot(),
-                "request_lifecycle": backend.request_health_snapshot(),
-                "cache_report": {
-                    "mode": (
-                        "sglang-openai-enabled"
-                        if backend.cache_report_enabled
-                        else "disabled"
-                    )
-                },
-                "gateway": process_identity.as_dict(),
-            }
-            if not active_members and not drain.draining:
-                status["reason"] = (
-                    "no_inference_upstream_reachable"
-                    if not reachable_members
-                    else "reachable_upstreams_not_admission_eligible"
-                )
-            if any("token_capacity" in member for member in members):
-                status["input_tokens_in_flight"] = sum(
-                    member["input_tokens_in_flight"] for member in members
-                )
-                status["input_tokens_queued"] = sum(
-                    member["input_tokens_queued"] for member in members
-                )
-            return status if status["ready"] else JSONResponse(status, status_code=503)
-        return {
-            "status": "ok",
-            "provider": "openai-codex",
-            "accounts": len(backend.pool.accounts),
-            "gateway": process_identity.as_dict(),
-        }
-
-    @app.post("/v1/messages/count_tokens")
-    async def count_tokens(request: Request) -> Any:
-        if not authorized(request):
-            return JSONResponse(
-                _anthropic_error("Invalid API key", "authentication_error"), 401
-            )
-        body = await request.json()
-        return {"input_tokens": _estimate_tokens(body)}
+    register_health(
+        app, backend, process_identity, opencode=opencode, relaying=relaying
+    )
+    register_context_check(app, authorized)
 
     if opencode:
-        assert isinstance(backend, OpenCodeBackend)
-
-        @app.post("/v1/chat/completions")
-        async def opencode_chat_completions(request: Request) -> Any:
-            """OpenAI chat completions through the local opencode harness."""
-            if not authorized(request):
-                return JSONResponse(
-                    _openai_error("Invalid API key", "authentication_error", 401),
-                    401,
-                )
-            try:
-                body = await request.json()
-                if not isinstance(body, dict):
-                    raise GatewayError("Request body must be a JSON object")
-                if not isinstance(body.get("model"), str) or not body["model"]:
-                    raise GatewayError("Chat completions request requires a model")
-            except (ValueError, GatewayError) as exc:
-                return JSONResponse(
-                    _openai_error(str(exc), "invalid_request_error", 400), 400
-                )
-            try:
-                result = await backend.complete(body)
-            except UpstreamError as exc:
-                return JSONResponse(
-                    _openai_error(str(exc), exc.error_type, exc.status_code),
-                    exc.status_code,
-                )
-            except GatewayError as exc:
-                return JSONResponse(_openai_error(str(exc), "api_error", 503), 503)
-            import time as _time
-            import uuid as _uuid
-
-            completion_id = _uuid.uuid4().hex[:12]
-            completion = {
-                "id": f"chatcmpl-{completion_id}",
-                "object": "chat.completion",
-                "created": int(_time.time()),
-                "model": result["model"],
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": {"role": "assistant", "content": result["text"]},
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": {
-                    "prompt_tokens": 0,
-                    "completion_tokens": 0,
-                    "total_tokens": 0,
-                },
-            }
-            if body.get("stream") is True:
-                chunk_id = completion["id"]
-                created = completion["created"]
-                model = completion["model"]
-                text = result["text"]
-
-                def _chunk(payload: dict[str, Any]) -> str:
-                    return (
-                        "data: " + json.dumps(payload, separators=(",", ":")) + "\n\n"
-                    )
-
-                async def stream_opencode() -> AsyncIterator[str]:
-                    yield _chunk(
-                        {
-                            "id": chunk_id,
-                            "object": "chat.completion.chunk",
-                            "created": created,
-                            "model": model,
-                            "choices": [
-                                {
-                                    "index": 0,
-                                    "delta": {"role": "assistant"},
-                                    "finish_reason": None,
-                                }
-                            ],
-                        }
-                    )
-                    yield _chunk(
-                        {
-                            "id": chunk_id,
-                            "object": "chat.completion.chunk",
-                            "created": created,
-                            "model": model,
-                            "choices": [
-                                {
-                                    "index": 0,
-                                    "delta": {"content": text},
-                                    "finish_reason": None,
-                                }
-                            ],
-                        }
-                    )
-                    yield _chunk(
-                        {
-                            "id": chunk_id,
-                            "object": "chat.completion.chunk",
-                            "created": created,
-                            "model": model,
-                            "choices": [
-                                {"index": 0, "delta": {}, "finish_reason": "stop"}
-                            ],
-                        }
-                    )
-                    yield "data: [DONE]\n\n"
-
-                return StreamingResponse(
-                    stream_opencode(), media_type="text/event-stream"
-                )
-            return completion
-
-        @app.get("/v1/models")
-        async def opencode_models(request: Request) -> Any:
-            if not authorized(request):
-                return JSONResponse(
-                    _openai_error("Invalid API key", "authentication_error", 401),
-                    401,
-                )
-            return {
-                "object": "list",
-                "data": [
-                    {
-                        "id": "muse-spark-1.3-contributor-free",
-                        "object": "model",
-                        "owned_by": "opencode",
-                    }
-                ],
-            }
-
+        register_opencode(app, backend, authorized)
         return app
 
     class RelayedResponse(StreamingResponse):
@@ -616,126 +335,8 @@ def create_app(
     closings: set[Any] = set()  # kept until done: a task nobody holds may vanish
 
     if relaying:
-        admin = APIRouter()
-
-        @admin.get("/admin/status")
-        async def operator_status(request: Request) -> Any:
-            """Authenticated, payload-free gateway admission/relay metrics."""
-            if not authorized(request):
-                return JSONResponse(
-                    _openai_error("Invalid API key", "authentication_error", 401),
-                    401,
-                )
-            status = await backend.observability_snapshot()
-            status["gateway"] = process_identity.as_dict()
-            return status
-
-        @admin.post("/admin/drain")
-        async def begin_drain(
-            request: Request, timeout_s: float = DEFAULT_DRAIN_TIMEOUT_S
-        ) -> Any:
-            if not authorized(request):
-                return JSONResponse(
-                    _openai_error("Invalid API key", "authentication_error", 401),
-                    401,
-                )
-            if not math.isfinite(timeout_s) or timeout_s <= 0:
-                return JSONResponse(
-                    _openai_error(
-                        "drain timeout_s must be finite and > 0",
-                        "invalid_request_error",
-                        400,
-                    ),
-                    400,
-                )
-            try:
-                state = await backend.pool.begin_drain(timeout_s)
-            except InferenceDrainTimeout as exc:
-                return JSONResponse(
-                    {
-                        **_openai_error(str(exc), "drain_timeout", 409),
-                        **exc.state.as_dict(),
-                    },
-                    409,
-                )
-            return state.as_dict()
-
-        @admin.post("/admin/resume")
-        async def cancel_drain(request: Request) -> Any:
-            if not authorized(request):
-                return JSONResponse(
-                    _openai_error("Invalid API key", "authentication_error", 401),
-                    401,
-                )
-            await backend.pool.resume()
-            return (await backend.pool.drain_state()).as_dict()
-
-        @admin.post("/admin/members/{alias}/quiesce")
-        async def quiesce_member(
-            alias: str, request: Request, timeout_s: float = DEFAULT_DRAIN_TIMEOUT_S
-        ) -> Any:
-            if not authorized(request):
-                return JSONResponse(
-                    _openai_error("Invalid API key", "authentication_error", 401),
-                    401,
-                )
-            if not math.isfinite(timeout_s) or timeout_s <= 0:
-                return JSONResponse(
-                    _openai_error(
-                        "quiesce timeout_s must be finite and > 0",
-                        "invalid_request_error",
-                        400,
-                    ),
-                    400,
-                )
-            try:
-                state = await backend.quiesce_member(alias, timeout_s)
-            except KeyError:
-                return JSONResponse(
-                    _openai_error(
-                        f"Unknown inference member: {alias}",
-                        "member_not_found",
-                        404,
-                    ),
-                    404,
-                )
-            except InferenceMemberQuiesceTimeout as exc:
-                return JSONResponse(
-                    {
-                        **_openai_error(str(exc), "member_quiesce_timeout", 409),
-                        **exc.state.as_dict(),
-                    },
-                    409,
-                )
-            return state.as_dict()
-
-        @admin.post("/admin/members/{alias}/resume")
-        async def resume_member(alias: str, request: Request) -> Any:
-            if not authorized(request):
-                return JSONResponse(
-                    _openai_error("Invalid API key", "authentication_error", 401),
-                    401,
-                )
-            try:
-                state = await backend.resume_member(alias)
-            except KeyError:
-                return JSONResponse(
-                    _openai_error(
-                        f"Unknown inference member: {alias}",
-                        "member_not_found",
-                        404,
-                    ),
-                    404,
-                )
-            except InferenceMemberResumeError as exc:
-                return JSONResponse(
-                    _openai_error(str(exc), "member_resume_validation_failed", 409),
-                    409,
-                )
-            return state.as_dict()
-
         if admin_routes:
-            app.include_router(admin)
+            register_admin(app, backend, authorized, process_identity)
 
         async def relay(request: Request) -> Any:
             path = request.url.path
