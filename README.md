@@ -53,6 +53,40 @@ ai("Same call, different provider.")
 
 For a runnable walk-through see [`examples/01_genai.ipynb`](examples/01_genai.ipynb).
 
+## Check whether a prompt fits
+
+```python
+from scitex_genai import ContextOverflowError, check_context
+
+try:
+    check = check_context("人口の推移を説明してください。", model="gpt-4o-mini",
+                          answer_tokens=512)
+except ContextOverflowError as error:
+    check = error.check
+```
+
+`check` carries `fits`, `input_tokens`, `context_size`, `input_limit`,
+`answer_tokens`, `limit_source` and `count_source`. It accepts plain text or a
+list of messages. `fits=None` means the context window or input count is
+unknown. The default answer reserve is 1,024 tokens.
+
+Use `context_size=` and `input_tokens=` with the values reported by the
+serving model for an exact check. The server should count the full prompt
+after applying its chat template, with any tools or attachments included.
+For supported OpenAI models, the built-in table supplies the context window
+and the tokenizer counts plain text. Built-in GPT-4o chat counting is marked
+as an estimate. Other message formats need the server's prompt count.
+
+The gateway exposes the same check at authenticated `POST /v1/context/check`.
+Send the same keyword fields with either `text` or `messages`. Over-limit
+requests to this endpoint return HTTP 400 and the budget fields under
+`error`. Prompt contents are left intact.
+
+[GPT-4o](https://developers.openai.com/api/docs/models/gpt-4o),
+[GPT-4o mini](https://developers.openai.com/api/docs/models/gpt-4o-mini),
+[GPT-5](https://developers.openai.com/api/docs/models/gpt-5),
+[chat token counting](https://developers.openai.com/cookbook/examples/how_to_count_tokens_with_tiktoken).
+
 ## Demo
 
 A runnable provider walk-through (init `GenAI`, single completion, cost
